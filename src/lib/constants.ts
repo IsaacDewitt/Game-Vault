@@ -8,6 +8,12 @@
 /** 默认强调色（靛蓝） */
 export const DEFAULT_ACCENT_COLOR = "#6366f1";
 
+/** 暗色主题默认全窗口背景（中性黑，= Naive UI 暗色 bodyColor，与弹窗同源） */
+export const DEFAULT_APP_BG_DARK = "#101014";
+
+/** 亮色主题默认全窗口背景（原亮色渐变起点，白卡片仍能区分） */
+export const DEFAULT_APP_BG_LIGHT = "#f5f5f5";
+
 /** 深色背景主色 */
 export const COLOR_DARK_BG = "#1a1a2e";
 

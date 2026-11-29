@@ -105,6 +105,10 @@ export interface Settings {
   llm_model: string;
   llm_enabled: boolean;
   accent_color: string;
+  /** 暗色主题全窗口背景色（hex） */
+  app_bg_dark: string;
+  /** 亮色主题全窗口背景色（hex） */
+  app_bg_light: string;
   window_width: number;
   window_height: number;
   /** 截图保存目录（默认 %USERPROFILE%\Videos，与 NVIDIA App 一致） */
@@ -380,12 +384,14 @@ export async function saveSettings(settings: Settings): Promise<void> {
   return invoke("save_settings", { settings });
 }
 
-/** 自动保存白名单字段：改动即生效项（主题/主题色/截图目录/快捷键/手柄截图键/语言） */
+/** 自动保存白名单字段：改动即生效项（主题/主题色/明暗背景色/截图目录/快捷键/手柄截图键/语言） */
 export type AutoSavePatch = Partial<
   Pick<
     Settings,
     | "theme"
     | "accent_color"
+    | "app_bg_dark"
+    | "app_bg_light"
     | "screenshot_dir"
     | "screenshot_hotkey"
     | "screenshot_gamepad_hotkey"

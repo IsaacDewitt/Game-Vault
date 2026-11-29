@@ -157,7 +157,7 @@ const progress = computed(() => computeGameAchievementProgress(props.entry.achie
 .name {
   font-size: 13px;
   font-weight: 500;
-  color: #e0e0e0;
+  color: var(--gv-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -170,7 +170,7 @@ const progress = computed(() => computeGameAchievementProgress(props.entry.achie
   gap: 8px;
   margin: 6px 0 5px;
   font-size: 11px;
-  color: #888;
+  color: var(--gv-text-dim);
 }
 
 .progress-count {

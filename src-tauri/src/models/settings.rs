@@ -29,6 +29,12 @@ pub struct Settings {
     /// 主题色（hex）
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
+    /// 暗色主题的全窗口背景色（hex）。标题栏 / 侧栏 / 主区共用
+    #[serde(default = "default_app_bg_dark")]
+    pub app_bg_dark: String,
+    /// 亮色主题的全窗口背景色（hex）。与暗色各自独立，切主题时分别生效
+    #[serde(default = "default_app_bg_light")]
+    pub app_bg_light: String,
     /// 窗口宽度
     #[serde(default = "default_window_width")]
     pub window_width: u32,
@@ -51,6 +57,16 @@ pub struct Settings {
 
 fn default_accent_color() -> String {
     "#6366f1".to_string()
+}
+
+/// 暗色背景默认 = Naive UI 暗色 bodyColor，与弹窗 / 下拉同源（2026-11-10 老爷拍板）
+fn default_app_bg_dark() -> String {
+    "#101014".to_string()
+}
+
+/// 亮色背景默认 = 原亮色渐变起点，白卡片仍能区分
+fn default_app_bg_light() -> String {
+    "#f5f5f5".to_string()
 }
 
 fn default_llm_protocol() -> String {
@@ -89,6 +105,8 @@ impl Default for Settings {
             llm_model: DEFAULT_LLM_MODEL.to_string(),
             llm_enabled: false,
             accent_color: default_accent_color(),
+            app_bg_dark: default_app_bg_dark(),
+            app_bg_light: default_app_bg_light(),
             window_width: default_window_width(),
             window_height: default_window_height(),
             screenshot_dir: default_screenshot_dir(),
@@ -115,6 +133,9 @@ impl Settings {
             llm_model: get("llm_model", DEFAULT_LLM_MODEL)?,
             llm_enabled: get("llm_enabled", "false")? == "true",
             accent_color: get("accent_color", &default_accent_color())?,
+            // key/value 表：老库里没有这两个 key 时直接吃默认值，无需 schema 迁移
+            app_bg_dark: get("app_bg_dark", &default_app_bg_dark())?,
+            app_bg_light: get("app_bg_light", &default_app_bg_light())?,
             window_width: get("window_width", &default_window_width().to_string())?
                 .parse()
                 .unwrap_or(default_window_width()),
@@ -152,6 +173,8 @@ impl Settings {
                 if self.llm_enabled { "true" } else { "false" }.to_string(),
             ),
             ("accent_color".to_string(), self.accent_color.clone()),
+            ("app_bg_dark".to_string(), self.app_bg_dark.clone()),
+            ("app_bg_light".to_string(), self.app_bg_light.clone()),
             ("window_width".to_string(), self.window_width.to_string()),
             ("window_height".to_string(), self.window_height.to_string()),
             (
@@ -173,5 +196,46 @@ impl Settings {
             .collect();
         db.set_settings_batch(&refs)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Database;
+
+    /// 明暗两套背景色要能独立往返；老库（key/value 表里没有这两个 key）必须吃默认值，
+    /// 这正是「零 schema 迁移」的依据。
+    #[test]
+    fn app_bg_colors_roundtrip_and_defaults_on_old_db() {
+        let db = Database::new(std::path::Path::new(":memory:"))
+            .expect("内存库初始化失败");
+
+        let loaded = Settings::load_from_db(&db).expect("加载默认设置失败");
+        assert_eq!(loaded.app_bg_dark, "#101014");
+        assert_eq!(loaded.app_bg_light, "#f5f5f5");
+
+        let mut custom = loaded;
+        custom.app_bg_dark = "#1e2430".to_string();
+        custom.app_bg_light = "#eef1f6".to_string();
+        custom.save_to_db(&db).expect("保存设置失败");
+
+        let reread = Settings::load_from_db(&db).expect("回读设置失败");
+        assert_eq!(reread.app_bg_dark, "#1e2430");
+        assert_eq!(reread.app_bg_light, "#eef1f6");
+    }
+
+    /// 老前端 / 老备份传来的全量 Settings 缺这两个字段时，serde 必须补默认值，
+    /// 否则用户点一次「保存设置」就会把背景刷成空串。
+    #[test]
+    fn missing_app_bg_fields_deserialize_to_defaults() {
+        let mut value = serde_json::to_value(Settings::default()).expect("序列化失败");
+        let obj = value.as_object_mut().expect("Settings 应是对象");
+        obj.remove("app_bg_dark");
+        obj.remove("app_bg_light");
+
+        let parsed: Settings = serde_json::from_value(value).expect("反序列化失败");
+        assert_eq!(parsed.app_bg_dark, "#101014");
+        assert_eq!(parsed.app_bg_light, "#f5f5f5");
     }
 }

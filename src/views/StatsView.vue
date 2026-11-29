@@ -1140,7 +1140,7 @@ onUnmounted(() => {
 
 .gh-month-label {
   font-size: 11px;
-  color: #8b949e;
+  color: var(--gv-text-dim);
   white-space: nowrap;
   position: relative;
 }
@@ -1160,7 +1160,7 @@ onUnmounted(() => {
 
 .gh-day-label {
   font-size: 10px;
-  color: #8b949e;
+  color: var(--gv-text-dim);
   line-height: 13px;
   display: flex;
   align-items: center;
@@ -1217,7 +1217,7 @@ onUnmounted(() => {
 
 .gh-legend-text {
   font-size: 10px;
-  color: #8b949e;
+  color: var(--gv-text-dim);
   margin: 0 4px;
 }
 
@@ -1288,7 +1288,7 @@ onUnmounted(() => {
   gap: 16px;
   padding-top: 12px;
   font-size: 12px;
-  color: #8a8f98;
+  color: var(--gv-text-dim);
 }
 
 .custom-bar-chart {
@@ -1333,7 +1333,7 @@ onUnmounted(() => {
   text-align: center;
   font-size: 12px;
   font-weight: 600;
-  color: #666;
+  color: var(--gv-text-faint);
   flex-shrink: 0;
 }
 
@@ -1371,7 +1371,7 @@ onUnmounted(() => {
 
 .bar-name {
   font-size: 12px;
-  color: #ccc;
+  color: var(--gv-text-strong);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1385,7 +1385,7 @@ onUnmounted(() => {
   padding: 0 5px;
   font-size: 10px;
   line-height: 15px;
-  color: #8b949e;
+  color: var(--gv-text-dim);
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 3px;
@@ -1443,7 +1443,7 @@ onUnmounted(() => {
 .session-game-name {
   font-size: 13px;
   font-weight: 500;
-  color: #ddd;
+  color: var(--gv-text-strong);
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1460,13 +1460,13 @@ onUnmounted(() => {
 
 .session-time {
   font-size: 12px;
-  color: #888;
+  color: var(--gv-text-dim);
 }
 
 .session-duration {
   font-size: 12px;
   font-weight: 500;
-  color: #aaa;
+  color: var(--gv-text-muted);
   min-width: 60px;
   text-align: right;
 }
@@ -1508,7 +1508,7 @@ onUnmounted(() => {
 
 .genre-detail-name {
   font-size: 13px;
-  color: #ddd;
+  color: var(--gv-text-strong);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -1517,7 +1517,7 @@ onUnmounted(() => {
 
 .genre-detail-stats {
   font-size: 12px;
-  color: #888;
+  color: var(--gv-text-dim);
   padding-left: 14px;
 }
 </style>

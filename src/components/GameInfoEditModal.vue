@@ -330,7 +330,7 @@ async function handleSave() {
 
 .form-field label {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--gv-text-muted);
   font-weight: 500;
 }
 
@@ -349,7 +349,7 @@ async function handleSave() {
 
 .form-section-label {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--gv-text-ghost);
   font-weight: 500;
   margin-top: 4px;
 }
@@ -368,7 +368,7 @@ async function handleSave() {
 .form-hint {
   font-size: 12px;
   line-height: 1.5;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--gv-text-ghost);
 }
 
 .form-hint code {
@@ -376,8 +376,8 @@ async function handleSave() {
   font-size: 11px;
   padding: 1px 4px;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.7);
+  background: var(--gv-code-bg);
+  color: var(--gv-text-muted);
 }
 </style>
 

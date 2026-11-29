@@ -744,7 +744,7 @@ function handleDeleteGame(gameId: string) {
 .recent-title {
   font-size: 14px;
   font-weight: 600;
-  color: #aaa;
+  color: var(--gv-text-muted);
 }
 
 .recent-strip {
@@ -836,7 +836,7 @@ function handleDeleteGame(gameId: string) {
 .recent-name {
   font-size: 11px;
   font-weight: 500;
-  color: #ddd;
+  color: var(--gv-text-strong);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -844,7 +844,7 @@ function handleDeleteGame(gameId: string) {
 
 .recent-time {
   font-size: 10px;
-  color: #888;
+  color: var(--gv-text-dim);
   margin-top: 2px;
 }
 
@@ -1212,7 +1212,7 @@ function handleDeleteGame(gameId: string) {
   --tb-border: rgba(0, 0, 0, 0.1);
   --tb-border-strong: rgba(0, 0, 0, 0.2);
   --tb-text: #333;
-  --tb-text-dim: #7c818f;
+  --tb-text-dim: var(--gv-text-dim);
 }
 
 .light-theme .sort-sel {
@@ -1239,7 +1239,7 @@ function handleDeleteGame(gameId: string) {
   display: block;
   margin-top: 8px;
   font-size: 12px;
-  color: #888;
+  color: var(--gv-text-dim);
 }
 
 .content-area {

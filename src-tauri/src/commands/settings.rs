@@ -128,7 +128,7 @@ pub fn save_settings(
     Ok(())
 }
 
-/// 自动保存（设置页改动即生效的字段：主题 / 主题色 / 截图目录 / 截图快捷键）。
+/// 自动保存（设置页改动即生效的字段：主题 / 主题色 / 明暗背景色 / 截图目录 / 截图快捷键）。
 ///
 /// 与 save_settings 的区别：patch 里的键经白名单过滤后才写入，其余设置以库中现值保持原样——
 /// 不会把用户改了但没点「保存设置」的密钥 / LLM / 窗口尺寸等手动字段顺带落盘。
@@ -146,6 +146,8 @@ pub fn save_settings_partial(
     const AUTO_KEYS: &[&str] = &[
         "theme",
         "accent_color",
+        "app_bg_dark",
+        "app_bg_light",
         "screenshot_dir",
         "screenshot_hotkey",
         "screenshot_gamepad_hotkey",
@@ -164,6 +166,8 @@ pub fn save_settings_partial(
             match *key {
                 "theme" => merged.theme = v.to_string(),
                 "accent_color" => merged.accent_color = v.to_string(),
+                "app_bg_dark" => merged.app_bg_dark = v.to_string(),
+                "app_bg_light" => merged.app_bg_light = v.to_string(),
                 "screenshot_dir" => merged.screenshot_dir = v.to_string(),
                 "screenshot_hotkey" => {
                     merged.screenshot_hotkey = v.to_string();

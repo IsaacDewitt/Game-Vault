@@ -221,7 +221,7 @@ function closePicker() {
 
 .source-desc {
   font-size: 11.5px;
-  color: #888;
+  color: var(--gv-text-dim);
   line-height: 1.4;
 }
 </style>

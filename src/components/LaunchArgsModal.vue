@@ -107,7 +107,7 @@ async function handleSave() {
 .form-hint {
   font-size: 12px;
   line-height: 1.6;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--gv-text-ghost);
 }
 
 .form-hint code {
@@ -115,8 +115,8 @@ async function handleSave() {
   font-size: 11px;
   padding: 1px 4px;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.7);
+  background: var(--gv-code-bg);
+  color: var(--gv-text-muted);
 }
 </style>
 

@@ -99,7 +99,7 @@ const emit = defineEmits<{
 }
 
 .light-theme .about-version {
-  color: rgba(0, 0, 0, 0.4);
+  color: var(--gv-text-dim);
 }
 
 .about-body {
@@ -163,7 +163,7 @@ const emit = defineEmits<{
 }
 
 .light-theme .changelog-date {
-  color: rgba(0, 0, 0, 0.4);
+  color: var(--gv-text-dim);
 }
 
 .changelog-changes {

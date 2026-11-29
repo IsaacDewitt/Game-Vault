@@ -429,13 +429,13 @@ function handleContextMenu(e: MouseEvent) {
 .name {
   font-size: 13px;
   font-weight: 500;
-  color: #e0e0e0;
+  color: var(--gv-text);
   margin-bottom: 4px;
 }
 
 .meta {
   font-size: 11px;
-  color: #888;
+  color: var(--gv-text-dim);
   display: flex;
   justify-content: space-between;
   align-items: center;

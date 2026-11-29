@@ -14,7 +14,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PhysicalSize } from "@tauri-apps/api/dpi";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
-import { DEFAULT_ACCENT_COLOR } from "./lib/constants";
+import { DEFAULT_ACCENT_COLOR, DEFAULT_APP_BG_DARK, DEFAULT_APP_BG_LIGHT } from "./lib/constants";
 import { lightenColor, darkenColor, isValidHexColor } from "./lib/color";
 
 // 懒加载非首屏视图，减少初始包体积（ECharts ~800KB 只在访问统计页时加载）
@@ -29,6 +29,9 @@ const collapsed = ref(false);
 
 // 主题状态
 const accentColor = ref(DEFAULT_ACCENT_COLOR);
+// 明暗两套背景色各自独立：切换主题时按当前主题取对应那份注入 --gv-app-bg
+const appBgDark = ref(DEFAULT_APP_BG_DARK);
+const appBgLight = ref(DEFAULT_APP_BG_LIGHT);
 const isDark = ref(true);
 const isMaximized = ref(false);
 const appVersion = ref("0.0.0");
@@ -55,6 +58,23 @@ const themeOverrides = computed(() => ({
   }
 }));
 
+// 把当前主题对应的背景色注入 <html> 的 inline 变量。
+// 坑：inline 变量优先级高于 `html.light-theme` 的 CSS 规则，若只写一个值，
+// 切到亮色主题也会顶着暗色背景。故必须按 isDark 取对应那份；
+// CSS 里 :root / html.light-theme 的两个默认值保留，作设置未加载完那一帧的兜底。
+function applyAppBg() {
+  const color = isDark.value ? appBgDark.value : appBgLight.value;
+  document.documentElement.style.setProperty("--gv-app-bg", color);
+}
+
+// 暴露给设置页调用：改哪一套由 which 指定，只有当前主题那一套会立刻可见
+function updateAppBg(which: "dark" | "light", color: string) {
+  if (!isValidHexColor(color)) return;
+  if (which === "dark") appBgDark.value = color;
+  else appBgLight.value = color;
+  applyAppBg();
+}
+
 // 从设置加载主题
 async function loadThemeSettings() {
   try {
@@ -68,6 +88,17 @@ async function loadThemeSettings() {
         ? settings.accent_color
         : DEFAULT_ACCENT_COLOR;
     isDark.value = settings.theme !== "light";
+    // 背景色同样要过校验：DB 里可能是敲了一半的 "#1"，或老库缺 key（后端已兜默认值）。
+    // 非法值直接回退默认，避免整窗口刷成无效色。
+    appBgDark.value =
+      settings.app_bg_dark && isValidHexColor(settings.app_bg_dark)
+        ? settings.app_bg_dark
+        : DEFAULT_APP_BG_DARK;
+    appBgLight.value =
+      settings.app_bg_light && isValidHexColor(settings.app_bg_light)
+        ? settings.app_bg_light
+        : DEFAULT_APP_BG_LIGHT;
+    applyAppBg();
   } catch (e) {
     console.error("加载主题设置失败:", e);
   }
@@ -89,6 +120,7 @@ function updateTheme(dark: boolean) {
 provide("accentColor", accentColor);
 provide("updateAccentColor", updateAccentColor);
 provide("updateTheme", updateTheme);
+provide("updateAppBg", updateAppBg);
 
 const menuOptions: MenuOption[] = [
   {
@@ -159,9 +191,11 @@ async function handleClose() {
 }
 
 // 监听主题变化，更新 CSS 变量
-watch([accentColor, isDark], () => {
+watch([accentColor, isDark, appBgDark, appBgLight], () => {
   document.documentElement.style.setProperty("--accent-color", accentColor.value);
   document.documentElement.classList.toggle("light-theme", !isDark.value);
+  // 背景色必须按当前主题重算：切主题时 inline 变量不会自己换值
+  applyAppBg();
 });
 
 // 监听窗口关闭事件，弹出自定义确认对话框
@@ -393,6 +427,48 @@ onUnmounted(() => {
 </template>
 
 <style>
+/* ===== 主题令牌（亮色主题可读性修复）=====
+   病灶：亮色主题只把大背景刷成浅色（见下方 .light-theme .n-layout / .main-content），
+   各组件里大量文字色却仍是深色主题专用的浅灰 / 半透明白 —— 半透明白叠在白底上
+   等于直接消失，#888 / #aaa 一类在 #f5f5f5 上只有 2~3.5:1 对比度。
+   解法：文字色统一走令牌。暗色取值与既有硬编码逐档对应（暗色零回归），
+   亮色取值给足 4.5:1 以上对比度。 */
+:root {
+  /* 全窗口统一底色（2026-11-10 老爷选定中性黑 #101014）：
+     标题栏 / 侧栏 / 主区共用这一个值。取值 = Naive UI 暗色 bodyColor，
+     与弹窗、下拉等浮层同源，三块不再各画各的颜色。 */
+  --gv-app-bg: #101014;
+  --gv-text: #e0e0e0;                          /* 主文字 */
+  --gv-text-strong: #ddd;                      /* 次主文字 */
+  --gv-text-muted: #aaa;                       /* 次级说明 */
+  --gv-text-dim: #888;                         /* 三级标签 / 时间 */
+  --gv-text-faint: #666;                       /* 极弱占位 */
+  --gv-text-ghost: rgba(255, 255, 255, 0.45);  /* 提示 / 未设置值 */
+  --gv-code-bg: rgba(255, 255, 255, 0.08);     /* 行内 code 底 */
+}
+
+html.light-theme {
+  --gv-app-bg: #f5f5f5;                       /* 亮色同口径：单一底色 */
+  --gv-text: #1f2430;
+  --gv-text-strong: #303644;
+  --gv-text-muted: #454c5b;
+  --gv-text-dim: #565e6d;
+  --gv-text-faint: #5f6775;
+  --gv-text-ghost: rgba(0, 0, 0, 0.6);
+  --gv-code-bg: rgba(0, 0, 0, 0.06);
+
+  /* 成就页 / 成就抽屉 / 手账沿用的历史变量，此前全项目未定义、一直吃 var()
+     的 fallback（深底 + 浅字）。只在亮色下补齐：面板转浅底、文字转深色；
+     深色主题继续吃 fallback，视觉零变化。 */
+  --panel: #ffffff;
+  --panel-2: #f3f5f9;
+  --border: rgba(0, 0, 0, 0.1);
+  --text: #1f2430;
+  --text-dim: #565e6d;
+  --text-secondary: #454c5b;
+  --text-color: rgba(0, 0, 0, 0.85);
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -401,12 +477,12 @@ onUnmounted(() => {
 
 /* 从 html 层就开始设置背景，杜绝任何露黑的可能 */
 html {
-  background-color: #16213e;
+  background-color: var(--gv-app-bg);
 }
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+  background: var(--gv-app-bg);
   color: #e0e0e0;
   transition: background 0.3s, color 0.3s;
   /* 桌面应用观感：默认禁止拖选文字。网页式的"拖一下选中半屏字"很突兀，
@@ -426,38 +502,53 @@ textarea,
   -webkit-user-select: text;
 }
 
-/* n-layout 本身有 Naive UI 主题背景色，需要覆盖 */
-.n-layout {
-  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%) !important;
+/* ===== 全窗口统一底色 =====
+   旧实现：标题栏 #16213e 纯色、侧栏吃 Naive UI 默认 #18181c、主区自绘蓝紫渐变，
+   三块颜色互不相同；同一渐变还在 body / .n-layout / .main-content 各画一遍，
+   折叠侧栏（200↔64）时渐变盒子宽度变化，主区色调会跟着漂移。
+   现在全部收敛到单一令牌 --gv-app-bg，分区只靠 1px 分隔线。
+   Naive UI 的布局组件靠内联 --n-color 上色，必须用 !important 才压得住。 */
+.n-layout,
+.n-layout-sider,
+.n-layout-content {
+  background-color: var(--gv-app-bg) !important;
+}
+
+/* 侧栏折叠控件：Naive UI 默认给的是实心 popoverColor 与不透明混合色，
+   铺在统一底色上会变成两块灰补丁，改成半透明让它随底色走。 */
+.n-layout-toggle-button {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+.n-layout-toggle-bar__top,
+.n-layout-toggle-bar__bottom {
+  background-color: rgba(255, 255, 255, 0.22) !important;
+}
+.n-layout-toggle-bar:hover .n-layout-toggle-bar__top,
+.n-layout-toggle-bar:hover .n-layout-toggle-bar__bottom {
+  background-color: rgba(255, 255, 255, 0.36) !important;
+}
+.light-theme .n-layout-toggle-button {
+  background-color: rgba(0, 0, 0, 0.06) !important;
+}
+.light-theme .n-layout-toggle-bar__top,
+.light-theme .n-layout-toggle-bar__bottom {
+  background-color: rgba(0, 0, 0, 0.16) !important;
+}
+.light-theme .n-layout-toggle-bar:hover .n-layout-toggle-bar__top,
+.light-theme .n-layout-toggle-bar:hover .n-layout-toggle-bar__bottom {
+  background-color: rgba(0, 0, 0, 0.28) !important;
 }
 
 .main-content {
   padding: 24px;
   min-height: 100%;
-  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+  background: var(--gv-app-bg);
   transition: background 0.3s;
 }
 
-/* 亮色主题 */
-.light-theme html {
-  background-color: #e8e8e8;
-}
-
+/* 亮色只需换令牌取值与文字色，不再为每块区域单独刷背景 */
 .light-theme body {
-  background: linear-gradient(135deg, #f5f5f5 0%, #e8e8e8 100%);
   color: #333;
-}
-
-.light-theme .n-layout {
-  background: linear-gradient(135deg, #f5f5f5 0%, #e8e8e8 100%) !important;
-}
-
-.light-theme .n-layout-sider {
-  background: #fff !important;
-}
-
-.light-theme .main-content {
-  background: linear-gradient(135deg, #f5f5f5 0%, #e8e8e8 100%) !important;
 }
 
 .app-container {
@@ -473,7 +564,7 @@ textarea,
   align-items: center;
   justify-content: space-between;
   padding: 0 8px 0 12px;
-  background: #16213e;
+  background: var(--gv-app-bg);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   flex-shrink: 0;
   user-select: none;
@@ -481,7 +572,6 @@ textarea,
 }
 
 .light-theme .title-bar {
-  background: #f0f0f0;
   border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 }
 

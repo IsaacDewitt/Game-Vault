@@ -46,6 +46,7 @@ import { formatPlayTime, formatDate } from "../lib/format";
 import { countChars, parseRichText, previewText } from "../lib/richText";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { ContextMenuItem } from "../components/ContextMenu.vue";
+import RichTextBlocks from "../components/RichTextBlocks.vue";
 
 const store = useReviewsStore();
 const gamesStore = useGamesStore();
@@ -1300,22 +1301,8 @@ onMounted(async () => {
                   class="review-body"
                   :class="{ 'review-body--collapsed': reviewShouldCollapse && !reviewExpanded }"
                 >
-                  <template v-for="(block, bi) in reviewBlocks" :key="bi">
-                    <ul v-if="block.type === 'list'" class="review-list">
-                      <li v-for="(item, ii) in block.items" :key="ii">
-                        <template v-for="(seg, si) in item" :key="si">
-                          <strong v-if="seg.bold">{{ seg.text }}</strong>
-                          <span v-else>{{ seg.text }}</span>
-                        </template>
-                      </li>
-                    </ul>
-                    <p v-else class="review-para">
-                      <template v-for="(seg, si) in block.inlines" :key="si">
-                        <strong v-if="seg.bold">{{ seg.text }}</strong>
-                        <span v-else>{{ seg.text }}</span>
-                      </template>
-                    </p>
-                  </template>
+                  <!-- 块级排版与样式全在子组件内（# 标题 / - 列表 / > 引用 / --- 分隔线 / `代码`） -->
+                  <RichTextBlocks :blocks="reviewBlocks" />
                 </div>
                 <button
                   v-if="reviewShouldCollapse"
@@ -1333,7 +1320,7 @@ onMounted(async () => {
                 v-model:value="reviewText"
                 type="textarea"
                 :autosize="REVIEW_AUTOSIZE"
-                placeholder="写下你对这款游戏的评价…（空行分段、行首 - 列表、**加粗**）"
+                placeholder="写下你对这款游戏的评价…（空行分段，支持 # 标题、- 列表、> 引用、--- 分隔线、**加粗**、`代码`）"
                 @keydown="onReviewKeydown"
               />
               <div class="review-save-row">
@@ -1649,7 +1636,7 @@ onMounted(async () => {
   max-width: 420px;
   margin: 0 auto;
   font-size: 12px;
-  color: #8a8f98;
+  color: var(--gv-text-dim);
   word-break: break-all;
 }
 
@@ -1929,37 +1916,9 @@ onMounted(async () => {
   mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
 }
 
-.review-para {
-  margin: 0 0 10px;
-  /* 段内单换行原样保留，不必往 DOM 里插 <br> */
-  white-space: pre-wrap;
-}
-
-.review-para:last-child {
-  margin-bottom: 0;
-}
-
-.review-list {
-  margin: 0 0 10px;
-  padding-left: 18px;
-}
-
-.review-list:last-child {
-  margin-bottom: 0;
-}
-
-.review-list li {
-  white-space: pre-wrap;
-  margin-bottom: 2px;
-}
-
-.review-list li::marker {
-  color: var(--accent-color, #6366f1);
-}
-
-.review-body strong {
-  font-weight: 600;
-}
+/* 块级排版（段落 / 列表 / 标题 / 引用 / 分隔线）与内联样式都随渲染组件走，
+   见 components/RichTextBlocks.vue 与 RichInlineRun.vue —— scoped 样式跨不过组件边界，
+   留在这里既无效也是死代码。本处只保留容器字号、行高与折叠行为。 */
 
 .review-toggle,
 .review-empty {
@@ -2011,7 +1970,7 @@ onMounted(async () => {
 
 .save-hint {
   font-size: 12px;
-  color: #8a8f98;
+  color: var(--gv-text-dim);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2048,7 +2007,7 @@ onMounted(async () => {
 .save-path-text {
   flex: 1;
   font-size: 11px;
-  color: #aaa;
+  color: var(--gv-text-muted);
   word-break: break-all;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2065,7 +2024,7 @@ onMounted(async () => {
 .screenshot-empty {
   flex-shrink: 0;
   font-size: 11px;
-  color: #666;
+  color: var(--gv-text-faint);
 }
 
 .screenshot-unavailable {
@@ -2074,7 +2033,7 @@ onMounted(async () => {
   gap: 8px;
   padding: 4px;
   font-size: 11px;
-  color: #666;
+  color: var(--gv-text-faint);
 }
 
 .screenshot-unavailable-text {
@@ -2085,7 +2044,7 @@ onMounted(async () => {
 .screenshot-source {
   padding: 4px 4px 0;
   font-size: 11px;
-  color: #777;
+  color: var(--gv-text-dim);
 }
 
 .screenshot-source-dir {
@@ -2099,7 +2058,7 @@ onMounted(async () => {
   margin-bottom: 12px;
   font-size: 12px;
   line-height: 1.6;
-  color: #999;
+  color: var(--gv-text-dim);
 }
 
 .dir-picker-footer {
@@ -2162,10 +2121,6 @@ onMounted(async () => {
   background: rgba(0, 0, 0, 0.06);
 }
 
-:global(.light-theme) .card-name {
-  color: rgba(0, 0, 0, 0.85);
-}
-
 :global(.light-theme) .detail-meta {
   background: rgba(0, 0, 0, 0.04);
 }
@@ -2186,14 +2141,6 @@ onMounted(async () => {
   background-color: rgba(0, 0, 0, 0.04);
 }
 
-:global(.light-theme) .save-path-text,
-:global(.light-theme) .screenshot-empty,
-:global(.light-theme) .screenshot-unavailable {
-  color: rgba(0, 0, 0, 0.55);
-}
-
-:global(.light-theme) .screenshot-source,
-:global(.light-theme) .dir-picker-hint {
-  color: rgba(0, 0, 0, 0.5);
-}
+/* 文字色（卡片名 / 路径 / 截图提示 / 目录提示）已由 App.vue 的全局令牌
+   --gv-text* 与 --text-color 按主题接管，这里不再叠一层更浅的硬编码覆盖。 */
 </style>

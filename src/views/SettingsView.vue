@@ -27,8 +27,8 @@ import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import * as api from "../lib/tauri";
 import type { Settings } from "../lib/tauri";
-import { DEFAULT_ACCENT_COLOR, DEBOUNCE_MS } from "../lib/constants";
-import { isValidHexColor } from "../lib/color";
+import { DEFAULT_ACCENT_COLOR, DEFAULT_APP_BG_DARK, DEFAULT_APP_BG_LIGHT, DEBOUNCE_MS } from "../lib/constants";
+import { isValidHexColor, isLowContrastBg } from "../lib/color";
 
 const message = useMessage();
 const dialog = useDialog();
@@ -44,6 +44,8 @@ const settings = ref<Settings>({
   llm_model: "",
   llm_enabled: false,
   accent_color: DEFAULT_ACCENT_COLOR,
+  app_bg_dark: DEFAULT_APP_BG_DARK,
+  app_bg_light: DEFAULT_APP_BG_LIGHT,
   window_width: 1400,
   window_height: 900,
   screenshot_dir: "",
@@ -76,12 +78,56 @@ const presetColors = [
   { label: "青色", value: "#14b8a6" },
 ];
 
+// 应用背景预设：暗色沿用老爷 2026-11-10 挑过的九色，亮色另配一套浅色系。
+// 两套各自独立落库（app_bg_dark / app_bg_light），设置页只显示当前主题那套。
+const darkBgPresets = [
+  { label: "纯黑", value: "#000000" },
+  { label: "中性黑（默认）", value: "#101014" },
+  { label: "中性深灰", value: "#18181c" },
+  { label: "深灰", value: "#202124" },
+  { label: "中深灰", value: "#2b2b30" },
+  { label: "中灰", value: "#34373e" },
+  { label: "蓝灰", value: "#1e2430" },
+  { label: "紫灰", value: "#1a1a2e" },
+  { label: "深蓝", value: "#16213e" },
+];
+const lightBgPresets = [
+  { label: "纯白", value: "#ffffff" },
+  { label: "中性浅灰（默认）", value: "#f5f5f5" },
+  { label: "浅灰", value: "#e8eaed" },
+  { label: "冷白", value: "#eef1f6" },
+  { label: "米白", value: "#f7f3ec" },
+  { label: "蓝灰白", value: "#e3e8ef" },
+  { label: "淡紫白", value: "#f0ecf6" },
+  { label: "淡绿白", value: "#e9f0ea" },
+  { label: "雾灰", value: "#e5e7eb" },
+];
+
+const currentIsDark = computed(() => settings.value.theme !== "light");
+const currentBgPresets = computed(() => (currentIsDark.value ? darkBgPresets : lightBgPresets));
+const currentBgDefault = computed(() =>
+  currentIsDark.value ? DEFAULT_APP_BG_DARK : DEFAULT_APP_BG_LIGHT
+);
+/** 当前主题对应的背景色；写入时落到对应字段 */
+const currentAppBg = computed({
+  get: () => (currentIsDark.value ? settings.value.app_bg_dark : settings.value.app_bg_light),
+  set: (v: string) => {
+    if (currentIsDark.value) settings.value.app_bg_dark = v;
+    else settings.value.app_bg_light = v;
+  },
+});
+const lowContrast = computed(() => isLowContrastBg(currentAppBg.value, currentIsDark.value));
+
+function resetAppBg() {
+  currentAppBg.value = currentBgDefault.value;
+}
+
 // 加载中标记，避免初始化时触发自动保存
 const loading = ref(true);
 
 // ==================== 未保存改动标记 ====================
-// 只有下面这些字段需要手动点「保存设置」；主题色/主题/截图目录/快捷键都是改动后即自动保存，
-// 不计入脏标记，否则会出现「刚改完主题就提示有未保存修改」的假警报。
+// 只有下面这些字段需要手动点「保存设置」；主题色/主题/明暗背景色/截图目录/快捷键
+// 都是改动后即自动保存，不计入脏标记，否则会出现「刚改完主题就提示有未保存修改」的假警报。
 const manualSaveFields = computed(() => ({
   steamgriddb_api_key: settings.value.steamgriddb_api_key,
   llm_enabled: settings.value.llm_enabled,
@@ -113,6 +159,7 @@ watch(
 // 通过 inject 获取父组件提供的主题更新函数
 const updateAccentColor = inject<(color: string) => void>("updateAccentColor");
 const updateTheme = inject<(dark: boolean) => void>("updateTheme");
+const updateAppBg = inject<(which: "dark" | "light", color: string) => void>("updateAppBg");
 
 // 主题色变化时实时预览并自动保存（只存主题色，不带手动字段）
 watch(() => settings.value.accent_color, (color) => {
@@ -159,6 +206,23 @@ function autoSaveThemeSettings(patch: api.AutoSavePatch) {
   }, DEBOUNCE_MS);
 }
 
+// 应用背景色：明暗两套各自即时预览 + 自动保存。
+// 只有「当前主题那一套」需要立刻刷界面（App.vue 的 watch 会在切主题时自动换色），
+// 但两个字段都必须落盘，否则在非当前主题下改的那套重启就丢。
+// 这里复用主题色那条防抖器：patch 是累积的，300ms 内连改两套不会互相覆盖。
+watch(() => settings.value.app_bg_dark, (color) => {
+  // 非法值（输入未完成等）不预览、不保存
+  if (!color || !isValidHexColor(color)) return;
+  if (currentIsDark.value && updateAppBg) updateAppBg("dark", color);
+  if (!loading.value) autoSaveThemeSettings({ app_bg_dark: color });
+});
+
+watch(() => settings.value.app_bg_light, (color) => {
+  if (!color || !isValidHexColor(color)) return;
+  if (!currentIsDark.value && updateAppBg) updateAppBg("light", color);
+  if (!loading.value) autoSaveThemeSettings({ app_bg_light: color });
+});
+
 // 截图目录修改后防抖自动保存（立即生效，无需手动点保存；同样只存目录本身）
 watch(() => settings.value.screenshot_dir, () => {
   if (!loading.value) {
@@ -192,6 +256,14 @@ async function loadSettings() {
   loading.value = true;
   try {
     settings.value = await api.getSettings();
+    // 背景色可能与 App.vue 启动回读一样遇到库里的脏值，这里一并规范化；
+    // 否则设置页显示 "#1"、实际界面却是默认色，两处对不上。
+    if (!isValidHexColor(settings.value.app_bg_dark)) {
+      settings.value.app_bg_dark = DEFAULT_APP_BG_DARK;
+    }
+    if (!isValidHexColor(settings.value.app_bg_light)) {
+      settings.value.app_bg_light = DEFAULT_APP_BG_LIGHT;
+    }
   } catch (e) {
     console.error("加载设置失败:", e);
   } finally {
@@ -230,6 +302,15 @@ async function saveSettings() {
   // lightenColor/darkenColor 按 parseInt 算出错误颜色（App.vue 已同步加启动兜底）。
   if (!isValidHexColor(settings.value.accent_color)) {
     message.error("主题色格式不正确，应为 #RRGGBB（如 #3b82f6）");
+    return;
+  }
+  // 背景色同理：整存路径不拦的话，输入框里敲了一半的 "#1" 会直落库，
+  // 虽然后端读取与 App.vue 启动回读都有默认值兜底，脏值却会一直躺在库里。
+  if (
+    !isValidHexColor(settings.value.app_bg_dark) ||
+    !isValidHexColor(settings.value.app_bg_light)
+  ) {
+    message.error("应用背景色格式不正确，应为 #RRGGBB（如 #101014）");
     return;
   }
   saving.value = true;
@@ -858,6 +939,38 @@ async function handleImportSaves() {
             />
           </n-space>
         </n-form-item>
+        <n-form-item label="应用背景">
+          <div class="bg-picker">
+            <div class="bg-swatches">
+              <div
+                v-for="color in currentBgPresets"
+                :key="color.value"
+                class="bg-swatch"
+                :class="{ active: currentAppBg.toLowerCase() === color.value }"
+                :style="{ background: color.value }"
+                :title="color.label + ' ' + color.value"
+                @click="currentAppBg = color.value"
+              />
+            </div>
+            <n-space align="center" style="margin-top: 10px">
+              <n-input
+                v-model:value="currentAppBg"
+                :placeholder="currentBgDefault"
+                style="width: 120px"
+                size="small"
+              />
+              <n-button size="small" quaternary @click="resetAppBg">恢复默认</n-button>
+              <span class="bg-hint">
+                {{ currentIsDark ? "暗色主题" : "亮色主题" }}专用，两套各自保存
+              </span>
+            </n-space>
+            <div v-if="lowContrast" class="bg-hint warn">
+              当前背景{{ currentIsDark ? "偏亮" : "偏暗" }}，{{
+                currentIsDark ? "浅色" : "深色"
+              }}文字可能看不清，建议换回预设色。
+            </div>
+          </div>
+        </n-form-item>
       </n-form>
     </n-card>
 
@@ -1147,8 +1260,12 @@ async function handleImportSaves() {
   margin-bottom: 20px;
   padding: 16px 20px;
   border-radius: 10px;
-  /* 半透明 + 毛玻璃：滚动时内容从下方穿过，仍保持标题与保存按钮可读 */
-  background: rgba(22, 33, 62, 0.85);
+  /* 半透明 + 毛玻璃：滚动时内容从下方穿过，仍保持标题与保存按钮可读。
+     原先硬编码 rgba(22,33,62,.85) 是旧深蓝 #16213e，全窗口底色统一成中性黑后
+     这条吸顶栏就成了显眼的蓝补丁（2026-11-10 老爷截图指出）。
+     改为取当前可调背景的同色半透明，层次靠毛玻璃与 1px 边框，不再自带色相。 */
+  background: rgba(16, 16, 20, 0.88); /* 旧 WebView2 不支持 color-mix 时的降级 */
+  background: color-mix(in srgb, var(--gv-app-bg, #101014) 88%, transparent);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.08);
   transition: border-color 0.2s, box-shadow 0.2s;
@@ -1187,9 +1304,11 @@ async function handleImportSaves() {
   white-space: nowrap;
 }
 
-/* 亮色主题适配 */
+/* 亮色主题适配：同样跟随可调背景，不再固定灰白（否则用户把亮色背景改成米白，
+     这条栏仍是灰白，和暗色那块蓝补丁是同一个毛病） */
 .light-theme .settings-header {
-  background: rgba(240, 240, 240, 0.88);
+  background: rgba(245, 245, 245, 0.88);
+  background: color-mix(in srgb, var(--gv-app-bg, #f5f5f5) 88%, transparent);
   border-color: rgba(0, 0, 0, 0.1);
 }
 
@@ -1209,6 +1328,38 @@ async function handleImportSaves() {
 .color-swatch.active {
   border-color: white;
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
+}
+
+/* 应用背景色板：浅色色块在白底上也要有可见描边；选中态走主题色，
+   而主题色的白描边在浅色块上会完全看不见。文字色一律用 --gv-text* 令牌。 */
+.bg-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bg-swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+.bg-swatch:hover {
+  transform: translateY(-2px);
+}
+.bg-swatch.active {
+  box-shadow: 0 0 0 2px var(--accent-color, #6366f1);
+}
+.bg-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--gv-text-muted);
+}
+.bg-hint.warn {
+  margin-top: 8px;
+  color: var(--gv-text);
+  font-weight: 600;
 }
 
 /* 说明气泡的触发图标：颜色跟随主题文本，弱化显示，悬停点亮 */

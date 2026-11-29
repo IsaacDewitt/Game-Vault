@@ -1005,14 +1005,14 @@ async function handleRemoveSavePath(index: number) {
 
 .stat-label {
   font-size: 12px;
-  color: #888;
+  color: var(--gv-text-dim);
   margin-bottom: 4px;
 }
 
 .stat-value {
   font-size: 16px;
   font-weight: 600;
-  color: #e0e0e0;
+  color: var(--gv-text);
 }
 
 .info-section {
@@ -1027,12 +1027,12 @@ async function handleRemoveSavePath(index: number) {
 }
 
 .info-label {
-  color: #888;
+  color: var(--gv-text-dim);
   font-size: 13px;
 }
 
 .info-value {
-  color: #e0e0e0;
+  color: var(--gv-text);
   font-size: 13px;
   max-width: 60%;
   text-align: right;
@@ -1045,7 +1045,7 @@ async function handleRemoveSavePath(index: number) {
 
 /* 未设置参数时的占位文字：压暗一档，与真实值区分 */
 .info-value.value-empty {
-  color: rgba(255, 255, 255, 0.3);
+  color: var(--gv-text-ghost);
 }
 
 .info-row.clickable {
@@ -1092,7 +1092,7 @@ async function handleRemoveSavePath(index: number) {
   transform: translateY(-50%);
   opacity: 0;
   transition: opacity 0.2s;
-  color: #888;
+  color: var(--gv-text-dim);
   pointer-events: none;
 }
 
@@ -1115,7 +1115,7 @@ async function handleRemoveSavePath(index: number) {
   opacity: 0.5;
   transition: opacity 0.2s;
   flex-shrink: 0;
-  color: #888;
+  color: var(--gv-text-dim);
   cursor: pointer;
 }
 
@@ -1126,7 +1126,7 @@ async function handleRemoveSavePath(index: number) {
 .description {
   font-size: 13px;
   line-height: 1.6;
-  color: #aaa;
+  color: var(--gv-text-muted);
 }
 
 .fetch-info-section {
@@ -1147,7 +1147,7 @@ async function handleRemoveSavePath(index: number) {
   gap: 6px;
   font-size: 13px;
   font-weight: 600;
-  color: #aaa;
+  color: var(--gv-text-muted);
   margin-bottom: 10px;
 }
 
@@ -1160,14 +1160,14 @@ async function handleRemoveSavePath(index: number) {
 
 .hltb-label {
   font-size: 11px;
-  color: #888;
+  color: var(--gv-text-dim);
   margin-bottom: 2px;
 }
 
 .hltb-value {
   font-size: 13px;
   font-weight: 600;
-  color: #e0e0e0;
+  color: var(--gv-text);
 }
 
 .hltb-progress {
@@ -1181,7 +1181,7 @@ async function handleRemoveSavePath(index: number) {
   display: flex;
   justify-content: space-between;
   font-size: 12px;
-  color: #aaa;
+  color: var(--gv-text-muted);
   margin-bottom: 6px;
 }
 
@@ -1189,7 +1189,7 @@ async function handleRemoveSavePath(index: number) {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
-  color: #888;
+  color: var(--gv-text-dim);
   margin-top: 6px;
 }
 
@@ -1214,13 +1214,13 @@ async function handleRemoveSavePath(index: number) {
 
 .session-date {
   font-size: 13px;
-  color: #aaa;
+  color: var(--gv-text-muted);
 }
 
 .session-duration {
   font-size: 13px;
   font-weight: 600;
-  color: #e0e0e0;
+  color: var(--gv-text);
 }
 
 .screenshot-section {
@@ -1252,7 +1252,7 @@ async function handleRemoveSavePath(index: number) {
 .screenshot-empty {
   flex-shrink: 0;
   font-size: 11px;
-  color: #666;
+  color: var(--gv-text-faint);
 }
 
 .save-paths-section {
@@ -1279,7 +1279,7 @@ async function handleRemoveSavePath(index: number) {
   opacity: 0.3;
   transition: opacity 0.2s;
   flex-shrink: 0;
-  color: #888;
+  color: var(--gv-text-dim);
   cursor: pointer;
 }
 
@@ -1295,7 +1295,7 @@ async function handleRemoveSavePath(index: number) {
 .save-path-text {
   flex: 1;
   font-size: 11px;
-  color: #aaa;
+  color: var(--gv-text-muted);
   word-break: break-all;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1304,7 +1304,7 @@ async function handleRemoveSavePath(index: number) {
 
 .save-path-empty {
   font-size: 12px;
-  color: #666;
+  color: var(--gv-text-faint);
   padding: 8px 0;
 }
 </style>

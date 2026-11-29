@@ -241,7 +241,7 @@ function setFilter(f: "portrait" | "landscape" | "all") {
 
 .filter-count {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--gv-text-ghost);
 }
 
 .loading-state {
@@ -254,7 +254,7 @@ function setFilter(f: "portrait" | "landscape" | "all") {
 }
 
 .loading-state p {
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--gv-text-ghost);
   font-size: 14px;
   margin: 0;
 }
@@ -319,7 +319,7 @@ function setFilter(f: "portrait" | "landscape" | "all") {
 .cover-info {
   padding: 4px 8px;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--gv-text-ghost);
   text-align: center;
 }
 

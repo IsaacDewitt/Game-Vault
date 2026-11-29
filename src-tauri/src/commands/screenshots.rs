@@ -87,6 +87,24 @@ fn capture_target_inputs(db: &Database, game: &Game) -> (Vec<String>, Option<Str
     {
         candidates.push(en.to_string());
     }
+    candidates.extend(game_side_candidates(game));
+    (candidates, journal_dir)
+}
+
+/// 游戏条目**自身的**候选名：库内题名 → 安装程序名 → 安装目录名（末级）。
+///
+/// 【为什么抽出来，2026-11-29 实机】手账详情页此前只从同名游戏借 `exe_name`，而 Steam 条目
+/// 常常没有 exe 名（《影之刃零》`exe_name` 为空、`install_path = L:\SteamLibrary\steamapps\common\PBZ`，
+/// 截图全在 `H:\GameCapture\PBZ`）：游戏详情页凭"安装目录名"这一档能看见 121 张，手账却按英文题名
+/// 另建 `Phantom Blade Zero` 空目录，同一款游戏成了两摊截图库。
+/// 现在手账认领到游戏库条目后直接复用这里的候选，与写入侧 / 游戏详情页同口径。
+///
+/// 后两档是兜底：用户盘上的目录常按其一命名（`GhostOfTsushima.exe`、`Mafia The Old Country`），
+/// 而库里若只有中文题名（如《死亡搁浅：导演剪辑版》），中文键永远对不上英文目录。
+/// 兜底候选只在"候选目录确实含图片"时才会被采用（见 `screenshot::pick_existing_dir`），
+/// 因此不会把 `GoW` 这种空壳目录重新激活。
+fn game_side_candidates(game: &Game) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
     if !game.name.trim().is_empty() {
         candidates.push(game.name.clone());
     }
@@ -115,7 +133,7 @@ fn capture_target_inputs(db: &Database, game: &Game) -> (Vec<String>, Option<Str
             }
         }
     }
-    (candidates, journal_dir)
+    candidates
 }
 
 /// 明显是技术性/通用名的目录名（安装路径的末级常见形态），不得当作截图目录候选：
@@ -642,8 +660,8 @@ const SRC_ROOT: &str = "root";
 /// 按题名新建」，保证"截图写进哪个目录，界面就看哪个目录"。
 ///
 /// - 传 `Some(game_id)`：候选名依次为 手账英文名 → 库内题名 → exe 名 → 安装目录名；
-/// - 传 `Some(review_id)`：候选名依次为 手账英文名 → 手账题名 → 同名游戏 exe 名 → 同名墓碑 exe 名
-///   （游戏已从游戏库删除、只留墓碑的情形靠最后一项兜底）；
+/// - 传 `Some(review_id)`：候选名依次为 手账英文名 → 手账题名 → 认领到的游戏条目
+///   （库内题名 / exe 名 / 安装目录名）→ 墓碑 exe 名（活条目没有 exe 名、或游戏已删除时才借）；
 ///   候选名与手账指定都取不到时才返回错误，引导用户手动指定目录；
 /// - 都不传：直接返回截图根目录（设置页用）。
 fn resolve_screenshot_dir(
@@ -671,8 +689,15 @@ fn resolve_screenshot_dir(
         // 空壳、或 exe 名目录是空的，界面就会盯着一个永远不会有图的目录，而新截图其实落在按标题
         // 命中的目录里 —— 又是一次"以为没截上"。现在两侧共用同一套解析。
         //
-        // 候选名顺序：手账英文名 → 手账题名 → 同名游戏 exe 名 → 同名墓碑 exe 名。
-        // （后两者取代了旧实现"直接返回 exe 名目录"的做法：现在必须目录确实含图才算命中。）
+        // 候选名顺序：手账英文名 → 手账题名 → **认领到的游戏库条目**（库内题名 / 安装程序名 /
+        // 安装目录名）→ 墓碑 exe 名（活条目自己有 exe 名时不借，避免无谓扩大候选）。
+        //
+        // 【共享截图库，2026-11-29 实机】此前手账只从同名游戏借 `exe_name`，而 Steam 条目常常
+        // 没有 exe 名：《影之刃零》`exe_name` 为空、`install_path = L:\SteamLibrary\steamapps\common\PBZ`，
+        // 截图全在 `H:\GameCapture\PBZ`（121 张）。游戏详情页凭"安装目录名"这一档看得见，手账
+        // 却按英文题名另建 `Phantom Blade Zero` 空目录 —— 同一款游戏成了两摊截图库。
+        // 现在按名认领游戏库条目（`name`/`name_en` 2×2 交叉，与手账时长认领、墓碑认领同口径），
+        // 直接并入 `game_side_candidates` 的完整候选，与写入侧 / 游戏详情页永远同口径。
         let mut candidates: Vec<String> = Vec::new();
         if let Some(en) = review
             .name_en
@@ -686,31 +711,68 @@ fn resolve_screenshot_dir(
             candidates.push(review.name.clone());
         }
 
-        let mut has_live_exe = false;
-        if let Some(game) = db_guard
-            .find_game_by_name(&review.name)
-            .map_err(|e| e.to_string())?
-        {
-            if let Some(exe) = game.exe_name.as_deref() {
-                has_live_exe = true;
-                let stem = screenshot::process_stem(exe);
-                if !stem.is_empty() {
-                    candidates.push(stem);
-                }
-            }
-        }
-
-        // 同名活条目不存在（或它没填安装程序名）时，才借同名墓碑 —— 游戏已从库删除但留历史归档
+        // 名字全空的条目无从认领（更不能让空串"命中"任意条目 —— 与 `pick_play_time` 同一条防线），
+        // 保持候选为空，由下方统一报错引导手动指定。
         let mut from_tombstone = false;
-        if !has_live_exe {
-            if let Some(exe) = db_guard
-                .find_tombstone_exe_by_name(&review.name)
+        if !review.name.trim().is_empty() {
+            let mut keys: Vec<String> = vec![review.name.trim().to_string()];
+            if let Some(en) = review
+                .name_en
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                keys.push(en.to_string());
+            }
+
+            // 活条目的 exe 名是「游戏自己就能定位截图库」的证据。没有它（Steam 条目常为空，
+            // 或删掉后手动加回的裸条目）就仍要借墓碑 —— 否则新条目会把老截图挡在门外。
+            // 这是旧实现 `has_live_exe` 那条口径的延续：20:10 收紧成「认领不到活条目才借」
+            // 时误砍了这条路，2026-11-29 复审补回。
+            let mut has_live_exe = false;
+            if let Some(game) = db_guard
+                .find_game_by_any_name(&keys)
                 .map_err(|e| e.to_string())?
             {
-                let stem = screenshot::process_stem(&exe);
-                if !stem.is_empty() {
-                    candidates.push(stem);
-                    from_tombstone = true;
+                has_live_exe = game
+                    .exe_name
+                    .as_deref()
+                    .map(|exe| !screenshot::process_stem(exe).is_empty())
+                    .unwrap_or(false);
+                for name in game_side_candidates(&game) {
+                    if !candidates.iter().any(|c| c.eq_ignore_ascii_case(&name)) {
+                        candidates.push(name);
+                    }
+                }
+            }
+
+            // 墓碑的名字键同样比 name / name_en：手账题名是中文、墓碑里只记了英文原名
+            // （或反之）时，先试题名再试英文名。借来的 exe 名排在游戏候选之后，
+            // 由 `pick_existing_dir` 按「目录确实含图」决定采不采信。
+            if !has_live_exe {
+                let mut tomb_exe = db_guard
+                    .find_tombstone_exe_by_name(&review.name)
+                    .map_err(|e| e.to_string())?;
+                if tomb_exe.is_none() {
+                    if let Some(en) = review
+                        .name_en
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(review.name.trim()))
+                    {
+                        tomb_exe = db_guard
+                            .find_tombstone_exe_by_name(en)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                if let Some(exe) = tomb_exe {
+                    let stem = screenshot::process_stem(&exe);
+                    if !stem.is_empty() {
+                        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(&stem)) {
+                            candidates.push(stem);
+                        }
+                        from_tombstone = true;
+                    }
                 }
             }
         }
@@ -995,6 +1057,93 @@ mod tests {
             "不得越出截图根目录: {}",
             path.display()
         );
+    }
+
+    /// 【回归 2026-11-29】手账必须与游戏详情页共享同一份截图库，即便游戏条目没有 exe 名。
+    ///
+    /// 实机：《影之刃零》`exe_name` 为空、`install_path = L:\SteamLibrary\steamapps\common\PBZ`，
+    /// 截图全在 `H:\GameCapture\PBZ`（121 张）。游戏详情页凭"安装目录名"看得见，手账却按英文题名
+    /// 另建 `Phantom Blade Zero` 空目录 —— 同一款游戏成了两摊截图库。
+    #[test]
+    fn review_shares_screenshot_library_with_game_by_install_dir() {
+        let tmp = std::env::temp_dir().join(format!("gv_rev_share_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = TempDirGuard(tmp.clone());
+        let db = mem_db(&tmp.to_string_lossy());
+
+        let put_pngs = |name: &str, n: usize| {
+            let dir = tmp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for i in 0..n {
+                std::fs::write(dir.join(format!("s{i}.png")), b"x").unwrap();
+            }
+        };
+
+        put_pngs("PBZ", 4);
+
+        // 游戏：没有 exe 名，只有安装路径末级 `PBZ`
+        let mut game = crate::models::Game::new("影之刃零".to_string());
+        game.name_en = Some("Phantom Blade Zero".to_string());
+        game.install_path = Some(r"L:\SteamLibrary\steamapps\common\PBZ".to_string());
+        db.lock().unwrap().upsert_game(&game).unwrap();
+
+        // 手账 1：中文题名 + 英文原名（与游戏 name 相等）
+        let mut review = Review::new("影之刃零".to_string());
+        review.name_en = Some("Phantom Blade Zero".to_string());
+        let review_id = review.id.clone();
+        db.lock().unwrap().insert_review(&review).unwrap();
+
+        let (review_path, review_source) =
+            resolve_screenshot_dir(&db, None, Some(&review_id)).unwrap();
+        let (game_path, game_source) = resolve_screenshot_dir(&db, Some(&game.id), None).unwrap();
+
+        assert_eq!(review_path, tmp.join("PBZ"), "手账应共享游戏详情页那份截图库");
+        assert_eq!(review_path, game_path, "手账与游戏两条路必须解析到同一目录");
+        assert_eq!(review_source, SRC_GAME);
+        assert_eq!(game_source, SRC_GAME);
+
+        // 手账 2：只填了英文名（中文题名与游戏对不上）→ 靠 name_en 交叉认领，同样共享
+        let en_only = add_review(&db, "Phantom Blade Zero", None);
+        let (path, _) = resolve_screenshot_dir(&db, None, Some(&en_only)).unwrap();
+        assert_eq!(path, tmp.join("PBZ"), "靠 name_en 认领的游戏也必须共享截图库");
+    }
+
+    /// 【回归 2026-11-29 复审】删了又手动加回的游戏，新条目没有任何路径信息时，
+    /// 手账仍要能靠墓碑 exe 名找回老截图库（旧版 `has_live_exe` 为 false 就会借；
+    /// 20:10 收紧成「认领不到活条目才借」后曾把这条路砍掉）。
+    #[test]
+    fn review_falls_back_to_tombstone_when_live_game_has_no_exe() {
+        let tmp = std::env::temp_dir().join(format!("gv_rev_tomb_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = TempDirGuard(tmp.clone());
+        let db = mem_db(&tmp.to_string_lossy());
+
+        let shot_dir = tmp.join("OldExeStem");
+        std::fs::create_dir_all(&shot_dir).unwrap();
+        for i in 0..3 {
+            std::fs::write(shot_dir.join(format!("s{i}.png")), b"x").unwrap();
+        }
+
+        // 老条目删除后只留墓碑，exe 名是老截图目录的唯一线索
+        db.lock()
+            .unwrap()
+            .insert_tombstone(
+                &uuid::Uuid::new_v4().to_string(),
+                "老游戏",
+                None,
+                Some("OldExeStem.exe"),
+                "2026-11-01T00:00:00Z",
+            )
+            .unwrap();
+
+        // 手动加回：名字对得上，但既没有 exe_name 也没有 install_path
+        let game = crate::models::Game::new("老游戏".to_string());
+        db.lock().unwrap().upsert_game(&game).unwrap();
+
+        let review = add_review(&db, "老游戏", None);
+        let (path, source) = resolve_screenshot_dir(&db, None, Some(&review)).unwrap();
+        assert_eq!(path, shot_dir, "活条目没有 exe 名时仍应借墓碑找回老截图库");
+        assert_eq!(source, SRC_TOMBSTONE);
     }
 
     /// 安装路径的末级常是技术性通用名，不得作为截图目录候选

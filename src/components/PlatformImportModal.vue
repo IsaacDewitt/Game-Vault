@@ -258,7 +258,7 @@ watch(
   justify-content: center;
   padding: 48px 0;
   gap: 12px;
-  color: #888;
+  color: var(--gv-text-dim);
   font-size: 13px;
 }
 
@@ -318,7 +318,7 @@ watch(
 
 .import-path {
   font-size: 11px;
-  color: #888;
+  color: var(--gv-text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -326,7 +326,7 @@ watch(
 
 .import-size {
   font-size: 11px;
-  color: #999;
+  color: var(--gv-text-dim);
   flex-shrink: 0;
   min-width: 60px;
   text-align: right;
@@ -334,7 +334,7 @@ watch(
 
 .import-hint {
   font-size: 12px;
-  color: #888;
+  color: var(--gv-text-dim);
 }
 </style>
 
