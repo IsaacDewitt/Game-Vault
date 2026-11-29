@@ -5,7 +5,7 @@
 基于 **Tauri 2.0** + **Rust** + **Vue 3** 构建，单文件便携运行，数据完全留在本机。
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.9-6366f1" alt="version">
+  <img src="https://img.shields.io/badge/version-0.8.10-6366f1" alt="version">
   <img src="https://img.shields.io/badge/platform-Windows%2010%2B-blue" alt="platform">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
 </p>
