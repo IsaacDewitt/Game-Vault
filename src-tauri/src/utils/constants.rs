@@ -90,6 +90,44 @@ pub const GAME_SETUP_HELPERS: &[&str] = &[
     "werfault", "easyanticheat", "eac_", "battleye", "beservice", "be_service",
 ];
 
+/// 安装 / 分发类**子目录名**（小写，按路径段精确匹配）
+///
+/// 【2026-12-09 新增，GTA4 现场】名字名单（`GAME_SETUP_HELPERS`）挡不住所有安装器：
+/// Steam 更新后跑 InstallScript 时，`Redistributables\Rockstar-Games-Launcher.exe`
+/// 这类**安装器**躺在安装目录下，stem 里既没有 `setup` 也没有 `installer`
+/// （只有 `Social-Club-Setup.exe` 那种才撞得上名单），于是被 `classify`
+/// 按 install_path 前缀判成 `Game`，待命转正把它当锚点，2 秒后它一退出
+/// 会话立刻结算 —— 真游戏此后才现身，整段游玩不被追踪、截图也因
+/// 「本库没有任何会话」被忽略。
+///
+/// 按**路径段**拦比按名字拦稳得多：安装目录下的 `Redistributables\` /
+/// `_CommonRedist\` 等目录里放的永远是运行库与安装器，绝无可能是游戏本体。
+/// 判定见 `tracker::is_under_setup_dir`。
+pub const GAME_SETUP_DIRS: &[&str] = &[
+    "redistributables", "redistributable", "_commonredist", "commonredist",
+    "redist", "redists", "installer", "installers",
+];
+
+/// 转正锚点「短命」判定阈值（秒）—— 命中即**退回待命**而非结算
+///
+/// 【2026-12-09 新增，兜底】主修法是 `GAME_SETUP_DIRS` 路径闸门；本阈值只兜住
+/// 闸门漏网的情形：锚点转正后不到这么久就退出、且全表裁决确认「无任何存活可信
+/// 子孙」时，说明转正多半选中了一个跑完就退的过客（安装器 / 校验壳），此时
+/// 待命窗口还没用完，**回退待命**让它继续找真身，而不是把会话草草结算掉。
+///
+/// 只对「待命转正而来」的会话生效（本地直启拿得到真 PID，不该回退）。
+/// 10 秒远大于过客型进程的典型寿命（实测 R 星安装器 6~8 秒），又远小于真人
+/// 启动后立刻退出的情形，属保守取值 —— 阈值本身不可靠，故仅作兜底。
+pub const ARM_REVERT_SECS: i64 = 10;
+
+/// 「锚点短命 → 退回待命」的最大回退次数
+///
+/// 【2026-12-09 新增】回退能救回「转正选错过客」，但不能无限退：若一个游戏真的
+/// 反复启动失败（每次都只有过客进程冒出来），无上限回退会让待命窗口一直续命、
+/// 永远不结算。封顶后照常结算，行为回到旧口径。
+/// 3 次足以覆盖「安装器 → 启动器校验 → 真身」这类多段过客链。
+pub const ARM_REVERT_MAX: u32 = 3;
+
 /// 平台游戏「待命窗口」（秒）
 ///
 /// 从 Game Vault 发起 `steam://` / `com.epicgames.launcher://` 启动请求后，

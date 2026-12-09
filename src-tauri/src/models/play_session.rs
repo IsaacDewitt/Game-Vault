@@ -47,6 +47,31 @@ pub struct ActiveSession {
     pub hang: HangWatch,
     /// 诊断日志去重键：同一状态只打一次日志，避免「全表说活」的会话每轮刷屏
     pub last_note: Option<String>,
+    /// 本会话是否由**待命转正**而来（平台委托启动）。
+    ///
+    /// 【2026-12-09 新增】兜底闸门 `ARM_REVERT_SECS` 只对这类会话生效：
+    /// 转正后锚点很快退出、且全表确认无存活可信子孙时，说明转正多半选中了
+    /// 跑完就退的过客（安装器 / 校验壳），此时应**退回待命**继续找真身，
+    /// 而不是把会话草草结算掉。本地直启拿得到真 PID，不参与回退。
+    pub from_pending: bool,
+    /// 回退待命所需的原始待命凭据（平台 / appid / 点击时刻 / 截止时刻 / 已回退次数）。
+    ///
+    /// 仅 `from_pending` 为真时有值。`None` 表示无可回退来源（本地直启）。
+    pub pending_origin: Option<PendingOrigin>,
+}
+
+/// 待命会话的关键字段快照，供「转正 → 锚点短命 → 退回待命」原样恢复窗口
+///
+/// 【2026-12-09 新增】回退必须保留**原点击时刻与原截止时刻**：若每次回退都重新
+/// 给满 300 秒窗口，一个反复启动失败的游戏会把待命无限续命。故原样带回，
+/// 窗口只会越用越短，回退次数另由 `reverted_count` 封顶。
+#[derive(Debug, Clone)]
+pub struct PendingOrigin {
+    pub platform: Option<String>,
+    pub platform_id: Option<String>,
+    pub armed_at: chrono::DateTime<chrono::Utc>,
+    pub deadline: chrono::DateTime<chrono::Utc>,
+    pub reverted_count: u32,
 }
 
 /// 挂死观察器状态（见 `constants::HANG_CPU_IDLE_SECS`）

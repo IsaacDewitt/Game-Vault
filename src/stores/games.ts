@@ -75,6 +75,7 @@ export const useGamesStore = defineStore("games", () => {
   let unlistenPlatformStarted: (() => void) | null = null;
   let unlistenPlatformUpdating: (() => void) | null = null;
   let unlistenPlatformWaiting: (() => void) | null = null;
+  let unlistenPlatformReverted: (() => void) | null = null;
   let unlistenPlatformTimeout: (() => void) | null = null;
   let unlistenCoverProgress: (() => void) | null = null;
   let unlistenGameInfoProgress: (() => void) | null = null;
@@ -119,6 +120,10 @@ export const useGamesStore = defineStore("games", () => {
     // 更新结束但进程还没起：把角标从「更新中」回落到「启动中」
     unlistenPlatformWaiting = await listen<string>("platform-launch-waiting", (event) => {
       dispatchLaunch({ type: "waiting", gameId: event.payload });
+    });
+    // 【2026-12-09】后端把「锚点短命」的会话退回待命：从「游玩中」回落「启动中」
+    unlistenPlatformReverted = await listen<string>("platform-launch-reverted", (event) => {
+      dispatchLaunch({ type: "reverted", gameId: event.payload });
     });
     // 启动超时 / 取消：清回 idle，并让视图弹一条说明
     unlistenPlatformTimeout = await listen<string>("platform-launch-timeout", (event) => {
@@ -165,6 +170,8 @@ export const useGamesStore = defineStore("games", () => {
     unlistenPlatformUpdating = null;
     unlistenPlatformWaiting?.();
     unlistenPlatformWaiting = null;
+    unlistenPlatformReverted?.();
+    unlistenPlatformReverted = null;
     unlistenPlatformTimeout?.();
     unlistenPlatformTimeout = null;
     unlistenCoverProgress?.();

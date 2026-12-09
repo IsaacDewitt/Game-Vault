@@ -631,6 +631,11 @@ pub fn run() {
                     for game_id in &tick.waiting {
                         let _ = app_handle.emit("platform-launch-waiting", game_id);
                     }
+                    // 【2026-12-09】锚点短命退回待命：此时前端已显示「游玩中」，
+                    // 需专门的回落事件（waiting 在前端只撤「更新中」）。
+                    for game_id in &tick.reverted {
+                        let _ = app_handle.emit("platform-launch-reverted", game_id);
+                    }
                     if !tick.activated.is_empty() {
                         let _ = app_handle.emit("platform-game-started", &tick.activated);
                     }

@@ -47,6 +47,30 @@ describe("reduceLaunchStates", () => {
     expect(reduceLaunchStates(states, { type: "waiting", gameId: "nope" })).toBe(states);
   });
 
+  it("锚点短命被后端退回待命时，游玩中必须回落到启动中（2026-12-09）", () => {
+    let states: Record<string, LaunchState> = reduceLaunchStates(
+      {},
+      { type: "activated", gameIds: ["gta4", "other"] },
+    );
+    expect(stateOf(states, "gta4")).toBe("playing");
+
+    states = reduceLaunchStates(states, { type: "reverted", gameId: "gta4" });
+    expect(stateOf(states, "gta4")).toBe("launching");
+    expect(stateOf(states, "other")).toBe("playing");
+
+    // 重复 / 迟到的 reverted 不得影响非「游玩中」状态，也不得新建条目
+    const launching = reduceLaunchStates({ a: "launching" } as Record<string, LaunchState>, {
+      type: "reverted",
+      gameId: "a",
+    });
+    expect(stateOf(launching, "a")).toBe("launching");
+    expect(reduceLaunchStates(states, { type: "reverted", gameId: "nope" })).toBe(states);
+
+    // 退回后真身现身，仍能照常转正
+    states = reduceLaunchStates(states, { type: "activated", gameIds: ["gta4"] });
+    expect(stateOf(states, "gta4")).toBe("playing");
+  });
+
   it("超时 / 停止 / 退出都清回 idle，且互不干扰其他游戏", () => {
     let states = reduceLaunchStates({}, { type: "spawned", gameId: "a" });
     states = reduceLaunchStates(states, { type: "delegated", gameId: "b" });

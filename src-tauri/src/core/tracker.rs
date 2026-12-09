@@ -43,6 +43,12 @@ struct PendingSession {
     deadline: chrono::DateTime<chrono::Utc>,
     /// 「进入更新态」事件是否已通知前端，避免每秒刷一次
     notified_updating: bool,
+    /// 本待命已「转正后又因锚点短命被退回」的次数（2026-12-09）
+    ///
+    /// 兜底闸门 `ARM_REVERT_SECS` 会把短命锚点的会话退回待命，但**回退必须有上限**：
+    /// 若一个游戏真的反复启动失败（每次都只有过客进程），无上限回退会让待命窗口
+    /// 一直续命、永不结算。封顶后照常结算，行为回到旧口径。
+    reverted_count: u32,
 }
 
 /// 一轮扫描的产出
@@ -58,6 +64,13 @@ pub struct TrackerTick {
     pub updating: Vec<String>,
     /// 更新态已结束、进程尚未现身：前端应从「更新中」回落到「启动中」
     pub waiting: Vec<String>,
+    /// 已转正的会话因锚点短命被退回待命：前端应从「游玩中」回落到「启动中」
+    ///
+    /// 【2026-12-09】与 `waiting` 分开是必须的：`waiting` 事件在前端只允许
+    /// 「更新中 → 启动中」（防止迟到事件把已转正的游戏打回去，见
+    /// `lib/launchState.ts`），而这里是**已显示游玩中**的会话往后撤，
+    /// 复用一个事件要么撤不动（UI 谎报游玩中），要么就得拆掉那道防线。
+    pub reverted: Vec<String>,
 }
 
 /// 单个待命会话本拍的裁决（纯函数，便于单测）
@@ -167,6 +180,8 @@ impl PlayTimeTracker {
                 poll_cooldown_until: None,
                 hang: HangWatch::default(),
                 last_note: None,
+                from_pending: false,
+                pending_origin: None,
             },
         );
 
@@ -226,6 +241,7 @@ impl PlayTimeTracker {
                 armed_at: now,
                 deadline: now + chrono::Duration::seconds(window),
                 notified_updating: false,
+                reverted_count: 0,
             },
         );
 
@@ -251,6 +267,27 @@ impl PlayTimeTracker {
         crate::utils::constants::GAME_SETUP_HELPERS
             .iter()
             .any(|helper| stem.contains(helper))
+    }
+
+    /// exe 路径是否落在安装 / 分发类子目录下（按**路径段**精确匹配）
+    ///
+    /// 【2026-12-09 新增，GTA4 现场】名字名单挡不住 `Redistributables\Rockstar-Games-Launcher.exe`
+    /// 这类安装器（stem 里既无 `setup` 也无 `installer`），但它躺的目录名是铁证：
+    /// 安装目录下的 `Redistributables\` / `_CommonRedist\` 里放的永远是运行库与安装器。
+    ///
+    /// 口径：把 exe 路径按 `\` / `/` 切段，**逐段**与名单精确比对（不是子串），
+    /// 避免 `MyRedistGame\game.exe` 这种含 `redist` 的正常目录被误伤。
+    /// 只判目录段，不判文件名本身 —— 文件名仍由 `is_non_game_process` 负责。
+    fn is_under_setup_dir(exe_lower: &str) -> bool {
+        let dirs = crate::utils::constants::GAME_SETUP_DIRS;
+        exe_lower
+            .rsplit_once(['\\', '/'])
+            .map(|(dir_part, _file)| {
+                dir_part
+                    .split(['\\', '/'])
+                    .any(|seg| dirs.contains(&seg))
+            })
+            .unwrap_or(false)
     }
 
     /// 在系统进程列表中查找目标游戏的进程，返回其 PID
@@ -310,6 +347,11 @@ impl PlayTimeTracker {
                         if !Self::exe_under_dir(&exe, &dir_lower) {
                             return None;
                         }
+                        // 【2026-12-09 路径闸门】安装目录下的 Redistributables\ 等子目录
+                        // 里只有运行库与安装器，转正时一律不算候选。
+                        if Self::is_under_setup_dir(&exe) {
+                            return None;
+                        }
                         // 身份闸门：读得到路径且三条签名全不命中才算外人
                         if Self::classify(
                             Some(&exe),
@@ -349,6 +391,55 @@ impl PlayTimeTracker {
         }
 
         None
+    }
+
+    /// 尝试把「锚点短命」的待命转正会话退回待命（兜底闸门 B，2026-12-09）
+    ///
+    /// 返回 `Some(回退后的累计次数)` 表示已成功退回；`None` 表示不满足条件、照常结算。
+    ///
+    /// 全部条件（缺一不可，宁可结算也不能乱退）：
+    /// 1. 会话必须由**待命转正**而来（`from_pending`）——本地直启拿得到真 PID，
+    ///    短命就是真的短命，不该回退；
+    /// 2. 存活时长 < `ARM_REVERT_SECS`（转正到退出）；
+    /// 3. 原待命窗口**尚未到期**（`now < deadline`）——窗口用完就没有再等的道理；
+    /// 4. 已回退次数 < `ARM_REVERT_MAX` —— 防反复启动失败的游戏把待命无限续命。
+    ///
+    /// 退回时**原样恢复原点击时刻与原截止时刻**（不重新给满窗口），故窗口只会越用越短。
+    fn try_revert_to_pending(&mut self, game_id: &str) -> Option<u32> {
+        let now = chrono::Utc::now();
+        let session = self.active_sessions.get(game_id)?;
+        if !session.from_pending {
+            return None;
+        }
+        let origin = session.pending_origin.as_ref()?;
+        let age = now.signed_duration_since(session.start_time).num_seconds();
+        if age >= crate::utils::constants::ARM_REVERT_SECS {
+            return None;
+        }
+        if now >= origin.deadline {
+            return None;
+        }
+        if origin.reverted_count >= crate::utils::constants::ARM_REVERT_MAX {
+            return None;
+        }
+
+        let reverted = origin.reverted_count + 1;
+        let ps = PendingSession {
+            exe_name: session.exe_name.clone(),
+            exe_path: session.exe_path.clone(),
+            install_path: session.install_path.clone(),
+            platform: origin.platform.clone(),
+            platform_id: origin.platform_id.clone(),
+            armed_at: origin.armed_at,
+            deadline: origin.deadline,
+            notified_updating: false,
+            reverted_count: reverted,
+        };
+        // 丢弃这次短命会话的时长（转正期间那几秒属过客进程，不该计入游玩时长），
+        // 只把会话从「活跃」挪回「待命」。
+        self.active_sessions.remove(game_id);
+        self.pending_sessions.insert(game_id.to_string(), ps);
+        Some(reverted)
     }
 
     /// 内部停止追踪，仅从 HashMap 中移除并返回数据，不获取 DB 锁
@@ -592,6 +683,27 @@ impl PlayTimeTracker {
                         .active_sessions
                         .get(game_id)
                         .and_then(|s| s.spawned_pid);
+                    // 【2026-12-09 兜底闸门 B】待命转正来的会话，锚点转正后不到
+                    // `ARM_REVERT_SECS` 秒就退出、且全表裁决确认无任何存活可信子孙
+                    // → 多半是转正选中了跑完就退的过客（安装器 / 校验壳），真身此后才现身。
+                    // 此时**退回待命**让原窗口继续找真身，而不是把会话草草结算掉。
+                    // 两道保险：① 只对 `from_pending` 生效（本地直启拿得到真 PID）；
+                    //          ② `reverted_count` 封顶，防反复启动失败的游戏把待命无限续命。
+                    if let Some(reverted) = self.try_revert_to_pending(game_id) {
+                        tracing::info!(
+                            "游戏 {} 转正锚点 PID {:?} 存活不足 {} 秒即退出（策略 {}），\
+                             疑似过客进程，退回待命继续等待真身（已回退 {} 次）",
+                            game_id,
+                            pid,
+                            crate::utils::constants::ARM_REVERT_SECS,
+                            verdict.strategy,
+                            reverted,
+                        );
+                        // 【2026-12-09】单独的事件：前端此时显示的是「游玩中」，
+                        // 必须明确回落到「启动中」，不能用只撤「更新中」的 waiting。
+                        tick.reverted.push(game_id.to_string());
+                        continue;
+                    }
                     tracing::info!(
                         "游戏 {} 已退出 (anchor_pid: {:?}, 策略: {}, 已排除的非本体存活子孙: {})",
                         game_id,
@@ -726,7 +838,11 @@ impl PlayTimeTracker {
                     if Self::exe_under_dir(exe, &install_lower) {
                         if let Some(p) = sys.process(*pid) {
                             let name = p.name().to_string();
-                            if !Self::is_non_game_process(&name) {
+                            // 【2026-12-09 路径闸门】与待命转正同一份口径：
+                            // Redistributables\ 下的安装器/运行库不算游戏本体。
+                            if !Self::is_non_game_process(&name)
+                                && !Self::is_under_setup_dir(exe)
+                            {
                                 hits.push((pid.as_u32(), exe.clone(), name));
                             }
                         }
@@ -744,6 +860,9 @@ impl PlayTimeTracker {
                     let name = p.name().to_string();
                     if Self::is_non_game_process(&name) {
                         continue; // 崩溃上报器 / 安装器 / 更新器躺在安装目录下，但不是游戏
+                    }
+                    if Self::is_under_setup_dir(&exe_lower) {
+                        continue; // 安装目录下的 Redistributables\ 等子目录同理
                     }
                     hits.push((pid.as_u32(), exe_lower, name));
                 }
@@ -826,7 +945,15 @@ impl PlayTimeTracker {
         if let Some(dir) = install_path.filter(|d| d.len() >= 4) {
             if let Some(exe) = exe_lower.as_deref() {
                 if Self::exe_under_dir(exe, &dir.to_lowercase()) {
-                    return ProcIdentity::Game;
+                    // 【2026-12-09 路径闸门】安装目录下的 Redistributables\ / _CommonRedist\
+                    // 等目录里放的永远是运行库与安装器，绝无可能是游戏本体。
+                    // 不加这道的话，Steam 更新后跑 InstallScript 拉起的
+                    // `Redistributables\Rockstar-Games-Launcher.exe` 会被当成游戏转正，
+                    // 几秒后它一退出，会话当场结算 —— 真游戏此后才现身，整段不被追踪。
+                    // 落到下面的 Foreign 分支：读得到路径且被证伪，是最硬的排除证据。
+                    if !Self::is_under_setup_dir(exe) {
+                        return ProcIdentity::Game;
+                    }
                 }
             }
         }
@@ -1192,6 +1319,14 @@ impl PlayTimeTracker {
                 poll_cooldown_until: None,
                 hang: HangWatch::default(),
                 last_note: None,
+                from_pending: true,
+                pending_origin: Some(PendingOrigin {
+                    platform: ps.platform.clone(),
+                    platform_id: ps.platform_id.clone(),
+                    armed_at: ps.armed_at,
+                    deadline: ps.deadline,
+                    reverted_count: ps.reverted_count,
+                }),
             },
         );
         tracing::info!(
@@ -1756,6 +1891,7 @@ mod tests {
             armed_at: now - chrono::Duration::seconds(120),
             deadline: now + chrono::Duration::seconds(60),
             notified_updating: false,
+            reverted_count: 0,
         }
     }
 
@@ -2195,5 +2331,224 @@ mod tests {
             Some(parent_pid),
             "根 PID 已消失，会话应接棒到存活子孙上（否则每拍都要全表重判）"
         );
+    }
+
+    /// 【2026-12-09 回归护栏】安装目录下的 Redistributables\ 等子目录里的进程
+    /// 一律不算游戏本体（GTA4 现场：Steam 更新后跑 InstallScript 拉起
+    /// `Redistributables\Rockstar-Games-Launcher.exe`，被当成游戏转正后 2 秒即退出，
+    /// 会话当场结算，真游戏此后才现身，整段游玩不被追踪、截图被忽略）。
+    ///
+    /// 本测试钉死「路径闸门在转正与结算两侧都生效」，防止有人把闸门改回只查进程名。
+    #[test]
+    fn setup_dir_processes_are_never_the_game() {
+        // ① classify：落在安装目录下、但位于 Redistributables\ 里 → 必须判 Foreign
+        let install = "g:\\steamlibrary\\steamapps\\common\\grand theft auto iv";
+        for exe in [
+            "g:\\steamlibrary\\steamapps\\common\\grand theft auto iv\\redistributables\\rockstar-games-launcher.exe",
+            "g:\\steamlibrary\\steamapps\\common\\grand theft auto iv\\redistributables\\social-club-setup.exe",
+            "g:\\steamlibrary\\steamapps\\common\\grand theft auto iv\\_commonredist\\vcredist.exe",
+        ] {
+            assert_eq!(
+                PlayTimeTracker::classify(Some(exe), "Rockstar-Games-Launcher.exe", "", None, Some(install)),
+                ProcIdentity::Foreign,
+                "{exe} 躺在安装目录下，但位于分发类子目录，绝不能判成游戏本体"
+            );
+        }
+
+        // ② 真游戏本体（同目录下的 GTAIV\GTAIV.exe）必须照常判 Game —— 闸门不能误伤
+        let real = "g:\\steamlibrary\\steamapps\\common\\grand theft auto iv\\gtaiv\\gtaiv.exe";
+        assert_eq!(
+            PlayTimeTracker::classify(Some(real), "GTAIV.exe", "", None, Some(install)),
+            ProcIdentity::Game,
+            "真游戏本体必须仍被识别为 Game"
+        );
+
+        // ③ 名字里含 redist 的正常目录不得被路径闸门误伤（按路径段精确匹配，不按子串）
+        assert!(
+            !PlayTimeTracker::is_under_setup_dir("d:\\games\\myredistgame\\game.exe"),
+            "路径闸门按段精确匹配，不得误伤名字里含 redist 的正常目录"
+        );
+        assert!(
+            PlayTimeTracker::is_under_setup_dir("d:\\games\\x\\redistributables\\installer.exe"),
+            "Redistributables 段必须被拦"
+        );
+    }
+
+    /// 【2026-12-09 回归护栏】待命转正来的会话，锚点短命（< ARM_REVERT_SECS）且
+    /// 无存活可信子孙时退回待命；本地直启会话不回退；回退次数有上限。
+    #[test]
+    fn short_lived_pending_anchor_reverts_to_pending() {
+        let now = chrono::Utc::now();
+        let origin = PendingOrigin {
+            platform: Some("steam".to_string()),
+            platform_id: Some("12210".to_string()),
+            armed_at: now - chrono::Duration::seconds(20),
+            deadline: now + chrono::Duration::seconds(280),
+            reverted_count: 0,
+        };
+
+        // ① 待命转正 + 短命 → 退回待命，时长作废、会话挪回 pending
+        let mut tracker = PlayTimeTracker::new();
+        tracker.active_sessions.insert(
+            "gta4".to_string(),
+            ActiveSession {
+                exe_name: String::new(),
+                exe_path: None,
+                spawned_pid: Some(1368),
+                install_path: Some("G:\\SteamLibrary\\steamapps\\common\\Grand Theft Auto IV".to_string()),
+                start_time: now - chrono::Duration::seconds(2),
+                poll_cooldown_until: None,
+                hang: HangWatch::default(),
+                last_note: None,
+                from_pending: true,
+                pending_origin: Some(origin.clone()),
+            },
+        );
+        let reverted = tracker.try_revert_to_pending("gta4");
+        assert_eq!(reverted, Some(1), "短命的待命转正锚点应退回待命");
+        assert_eq!(tracker.session_counts(), (0, 1), "会话应从活跃挪回待命");
+        // 原始窗口必须原样带回（不重新给满 300 秒）
+        let ps = tracker.pending_sessions.get("gta4").expect("应有待命会话");
+        assert_eq!(ps.deadline, origin.deadline, "回退必须原样恢复原截止时刻");
+        assert_eq!(ps.armed_at, origin.armed_at, "回退必须原样恢复原点击时刻");
+
+        // ② 本地直启（from_pending = false）绝不能回退
+        let mut local = PlayTimeTracker::new();
+        local.active_sessions.insert(
+            "local".to_string(),
+            ActiveSession {
+                exe_name: "Game.exe".to_string(),
+                exe_path: None,
+                spawned_pid: Some(42),
+                install_path: None,
+                start_time: now - chrono::Duration::seconds(2),
+                poll_cooldown_until: None,
+                hang: HangWatch::default(),
+                last_note: None,
+                from_pending: false,
+                pending_origin: None,
+            },
+        );
+        assert_eq!(
+            local.try_revert_to_pending("local"),
+            None,
+            "本地直启拿得到真 PID，短命就是真的短命，不得回退"
+        );
+
+        // ③ 活够久（>= ARM_REVERT_SECS）不回退
+        let mut old = PlayTimeTracker::new();
+        old.active_sessions.insert(
+            "old".to_string(),
+            ActiveSession {
+                exe_name: String::new(),
+                exe_path: None,
+                spawned_pid: Some(7),
+                install_path: None,
+                start_time: now - chrono::Duration::seconds(crate::utils::constants::ARM_REVERT_SECS + 5),
+                poll_cooldown_until: None,
+                hang: HangWatch::default(),
+                last_note: None,
+                from_pending: true,
+                pending_origin: Some(origin.clone()),
+            },
+        );
+        assert_eq!(old.try_revert_to_pending("old"), None, "活够久不该回退");
+
+        // ④ 回退次数封顶后不再回退（防待命无限续命）
+        let mut capped = PlayTimeTracker::new();
+        capped.active_sessions.insert(
+            "capped".to_string(),
+            ActiveSession {
+                exe_name: String::new(),
+                exe_path: None,
+                spawned_pid: Some(9),
+                install_path: None,
+                start_time: now - chrono::Duration::seconds(1),
+                poll_cooldown_until: None,
+                hang: HangWatch::default(),
+                last_note: None,
+                from_pending: true,
+                pending_origin: Some(PendingOrigin {
+                    reverted_count: crate::utils::constants::ARM_REVERT_MAX,
+                    ..origin
+                }),
+            },
+        );
+        assert_eq!(
+            capped.try_revert_to_pending("capped"),
+            None,
+            "回退次数封顶后必须照常结算，否则反复启动失败的游戏会把待命无限续命"
+        );
+    }
+
+    /// 【2026-12-09 回归护栏】原待命窗口已到期时不得回退（窗口用完就没有再等的道理）
+    #[test]
+    fn revert_refuses_when_original_window_expired() {
+        let now = chrono::Utc::now();
+        let mut tracker = PlayTimeTracker::new();
+        tracker.active_sessions.insert(
+            "expired".to_string(),
+            ActiveSession {
+                exe_name: String::new(),
+                exe_path: None,
+                spawned_pid: Some(1),
+                install_path: None,
+                start_time: now - chrono::Duration::seconds(2),
+                poll_cooldown_until: None,
+                hang: HangWatch::default(),
+                last_note: None,
+                from_pending: true,
+                pending_origin: Some(PendingOrigin {
+                    platform: None,
+                    platform_id: None,
+                    armed_at: now - chrono::Duration::seconds(400),
+                    deadline: now - chrono::Duration::seconds(100),
+                    reverted_count: 0,
+                }),
+            },
+        );
+        assert_eq!(
+            tracker.try_revert_to_pending("expired"),
+            None,
+            "原待命窗口已到期，不得回退"
+        );
+    }
+
+    /// 【2026-12-09 端到端】走完整一拍：锚点已死 + 待命转正 + 原窗口未到期
+    /// → 会话退回待命、不结算，且事件落在 `tick.reverted`（**不是** `tick.waiting`）。
+    ///
+    /// 后半句是重点：前端 `waiting` 只撤「更新中」，用它送「退回待命」会让 UI
+    /// 一直谎报游玩中（见 `lib/launchState.ts`）。
+    #[test]
+    fn revert_emits_dedicated_tick_event() {
+        let now = chrono::Utc::now();
+        let mut tracker = PlayTimeTracker::new();
+        tracker.active_sessions.insert(
+            "gta4".to_string(),
+            ActiveSession {
+                exe_name: String::new(),
+                exe_path: None,
+                spawned_pid: Some(0xFFFF_FFF0),
+                install_path: Some("Z:\\__no_such_dir__".to_string()),
+                start_time: now - chrono::Duration::seconds(2),
+                poll_cooldown_until: None,
+                hang: HangWatch::default(),
+                last_note: None,
+                from_pending: true,
+                pending_origin: Some(PendingOrigin {
+                    platform: Some("steam".to_string()),
+                    platform_id: Some("12210".to_string()),
+                    armed_at: now - chrono::Duration::seconds(30),
+                    deadline: now + chrono::Duration::seconds(240),
+                    reverted_count: 0,
+                }),
+            },
+        );
+
+        let tick = tracker.check_active_sessions();
+        assert!(tick.finished.is_empty(), "退回待命不得结算、不得产生时长");
+        assert_eq!(tick.reverted, vec!["gta4".to_string()], "必须走专用回落事件");
+        assert!(tick.waiting.is_empty(), "waiting 只用于撤「更新中」，不得混用");
+        assert_eq!(tracker.session_counts(), (0, 1), "会话应停在待命，而不是消失");
     }
 }

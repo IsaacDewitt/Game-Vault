@@ -11,6 +11,7 @@
  *     │                    │            waiting ─┘ (回落到 launching)
  *     └──spawned──> playing <──────activated──────┘
  *                    │
+ *                    │──reverted──> launching（锚点短命退回待命，2026-12-09）
  *                    └──stopped──> idle
  *
  * 「启动中 / 更新中」都不计时，也不会让详情按钮变成「停止游戏」。
@@ -43,6 +44,8 @@ export type LaunchEvent =
   | { type: "updating"; gameId: string }
   /** 更新态结束、进程尚未现身：从「更新中」回落到「启动中」 */
   | { type: "waiting"; gameId: string }
+  /** 已转正的会话因锚点短命被后端退回待命：从「游玩中」回落到「启动中」 */
+  | { type: "reverted"; gameId: string }
   | { type: "stopped"; gameId: string }
   | { type: "synced"; snapshots: SessionSnapshot[] };
 
@@ -75,6 +78,12 @@ export function reduceLaunchStates(
     case "waiting":
       // 只回退「更新中」：已转正 / 已清掉的条目不能被一条迟到的事件打回去
       if (states[event.gameId] !== "updating") return states;
+      return { ...states, [event.gameId]: "launching" };
+    case "reverted":
+      // 【2026-12-09】后端把「锚点短命」的会话退回待命，此时前端显示的是
+      // 「游玩中」——必须后撤到「启动中」，否则角标谎报在玩、计时却已作废。
+      // 只撤「游玩中」：迟到/重复的 reverted 不得动其他态（与 waiting 同一纪律）。
+      if (states[event.gameId] !== "playing") return states;
       return { ...states, [event.gameId]: "launching" };
     case "stopped": {
       if (!(event.gameId in states)) return states;
