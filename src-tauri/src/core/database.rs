@@ -51,7 +51,7 @@ pub const GAME_STATUS_REMOVED: &str = "removed";
 
 /// SQLite 数据库管理
 pub struct Database {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// 「该日期属于哪个 ISO 周」的归并键（SQL 表达式）。
@@ -268,6 +268,20 @@ impl Database {
 
         // 回填：首次建表后从明细全量重算预聚合（表非空则跳过）
         self.rebuild_play_stats_if_empty()?;
+        self.conn.execute_batch("
+            CREATE TABLE IF NOT EXISTS play_baseline(game_id TEXT PRIMARY KEY,total_seconds INTEGER NOT NULL, session_count INTEGER NOT NULL,last_end TEXT);
+            CREATE VIEW IF NOT EXISTS play_history AS
+              SELECT game_id,total_seconds,session_count,last_end FROM play_stats_daily
+              UNION ALL SELECT game_id,total_seconds,session_count,last_end FROM play_baseline;
+            CREATE TABLE IF NOT EXISTS session_parts(id INTEGER NOT NULL, start TEXT NOT NULL, seconds INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS session_parts_id ON session_parts(id);
+            CREATE TABLE IF NOT EXISTS session_notes(id INTEGER PRIMARY KEY,note TEXT NOT NULL,source TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS shot_notes(path TEXT PRIMARY KEY,note TEXT NOT NULL,favorite INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS milestones(id INTEGER PRIMARY KEY, game_id TEXT, title TEXT, at TEXT);
+            CREATE TRIGGER IF NOT EXISTS remember_completion AFTER UPDATE OF status ON games
+              WHEN new.status='completed' AND old.status IS NOT new.status
+              BEGIN INSERT INTO milestones(game_id,title,at) VALUES(new.id,new.name,strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+        ")?;
         // 依赖「列迁移之后」才能创建的索引统一放这里（建表 batch 里不能引用
         // name_en —— 旧库在那个时点还没有这一列）。
         self.conn.execute_batch(
@@ -923,7 +937,15 @@ impl Database {
 
     /// 删除游戏
     pub fn delete_game(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM games WHERE id = ?1", params![id])?;
+        // 旧 JSON 只有总数。删除游戏前留住账外差额，避免虚构日期。
+        self.with_transaction(|| {
+            self.conn.execute("INSERT OR REPLACE INTO play_baseline
+              SELECT g.id, MAX(0,g.play_time_seconds-COALESCE(d.secs,0)), MAX(0,g.play_count-COALESCE(d.n,0)),g.last_played
+              FROM games g LEFT JOIN (SELECT game_id,SUM(total_seconds) secs,SUM(session_count) n FROM play_stats_daily WHERE game_id=?1 GROUP BY game_id) d ON d.game_id=g.id
+              WHERE g.id=?1 AND (g.play_time_seconds>COALESCE(d.secs,0) OR g.play_count>COALESCE(d.n,0))",params![id])?;
+            self.conn.execute("DELETE FROM games WHERE id = ?1", params![id])?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -1057,7 +1079,7 @@ impl Database {
             "SELECT COALESCE(SUM(total_seconds), 0),
                     COALESCE(SUM(session_count), 0),
                     MAX(last_end)
-             FROM play_stats_daily WHERE game_id = ?1",
+             FROM play_history WHERE game_id = ?1",
             params![game_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
@@ -1680,7 +1702,7 @@ impl Database {
             let prev: Option<(i64, String, i64)> = tx
                 .query_row(
                     "SELECT id, end_time, duration_seconds FROM play_sessions \
-                     WHERE game_id = ?1 ORDER BY start_time DESC, id DESC LIMIT 1",
+                     WHERE game_id = ?1 AND id NOT IN (SELECT id FROM session_notes WHERE source != '自动追踪') ORDER BY start_time DESC, id DESC LIMIT 1",
                     params![game_id],
                     |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)),
                 )
@@ -1703,6 +1725,7 @@ impl Database {
                             "UPDATE play_sessions SET duration_seconds = ?1, end_time = ?2 WHERE id = ?3",
                             params![new_total as i64, end_time, prev_id],
                         )?;
+                        tx.execute("INSERT INTO session_parts VALUES(?1,?2,?3)",params![prev_id,start_time,dur])?;
                         Some(new_total)
                     } else {
                         None
@@ -1771,7 +1794,7 @@ impl Database {
                        COALESCE(SUM(d.session_count), 0),
                        MAX(d.last_end),
                        1
-                FROM play_stats_daily d
+                FROM play_history d
                 LEFT JOIN game_tombstones t ON t.id = d.game_id
                 WHERE NOT EXISTS (SELECT 1 FROM games g WHERE g.id = d.game_id)
                 GROUP BY d.game_id
@@ -1828,7 +1851,7 @@ impl Database {
 
              SELECT COALESCE(t.name, ''), t.name_en,
                     COALESCE(SUM(d.total_seconds), 0), MAX(d.last_end)
-             FROM play_stats_daily d
+             FROM play_history d
              LEFT JOIN game_tombstones t ON t.id = d.game_id
              WHERE NOT EXISTS (SELECT 1 FROM games g WHERE g.id = d.game_id)
              GROUP BY d.game_id
@@ -2022,12 +2045,12 @@ impl Database {
     pub fn get_total_play_time(&self) -> Result<u64> {
         let total: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(MAX(COALESCE(h.secs, 0), COALESCE(g.play_time_seconds, 0))), 0)
-             FROM (SELECT game_id AS gid FROM play_stats_daily
+             FROM (SELECT game_id AS gid FROM play_history
                    UNION
                    SELECT id FROM games) AS ids
              LEFT JOIN games g ON g.id = ids.gid
              LEFT JOIN (SELECT game_id AS gid, SUM(total_seconds) AS secs
-                        FROM play_stats_daily GROUP BY game_id) AS h ON h.gid = ids.gid",
+                        FROM play_history GROUP BY game_id) AS h ON h.gid = ids.gid",
             [],
             |row| row.get(0),
         )?;
@@ -2566,7 +2589,7 @@ impl Database {
         //        纯墓碑（装过又删、从未玩过）不必出现在成就页，否则成就页会被空壳塞满。
         {
             let mut with_traces: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for table in ["play_stats_daily", "achievement_unlocks"] {
+            for table in ["play_history", "achievement_unlocks"] {
                 // achievement_unlocks 的全局成就 game_id 为空串，天然被排除
                 let mut stmt = self.conn.prepare(&format!(
                     "SELECT DISTINCT game_id FROM {} WHERE game_id <> ''",
@@ -2580,8 +2603,8 @@ impl Database {
 
             let mut stmt = self.conn.prepare(
                 "SELECT t.id, t.name,
-                        (SELECT COALESCE(SUM(total_seconds), 0) FROM play_stats_daily d WHERE d.game_id = t.id),
-                        (SELECT COALESCE(SUM(session_count), 0)  FROM play_stats_daily d WHERE d.game_id = t.id)
+                        (SELECT COALESCE(SUM(total_seconds), 0) FROM play_history d WHERE d.game_id = t.id),
+                        (SELECT COALESCE(SUM(session_count), 0)  FROM play_history d WHERE d.game_id = t.id)
                  FROM game_tombstones t",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -3106,7 +3129,7 @@ impl Database {
     /// dropped 记录未独立成条的时长，用于核对 total 与 games.play_time_seconds 的一致性。
     /// bucket 由调用方解析好传入（调用方同时还要用它决定是否跳过写汇总），避免重复解析时间。
     #[allow(clippy::too_many_arguments)]
-    fn apply_to_daily(
+    pub(crate) fn apply_to_daily(
         conn: &Connection,
         bucket: &SessionBuckets,
         day: &str,
@@ -3157,7 +3180,7 @@ impl Database {
     }
 
     /// 把一次会话累加进时段粒度汇总表
-    fn apply_to_hourly(
+    pub(crate) fn apply_to_hourly(
         conn: &Connection,
         game_id: &str,
         hour: u32,
@@ -3172,23 +3195,6 @@ impl Database {
             params![game_id, hour as i64, weekday as i64, total as i64],
         )?;
         Ok(())
-    }
-
-    /// 清理超过保留期的会话明细
-    /// 只删 play_sessions 行；日/时段汇总表与 games 聚合字段均不受影响
-    pub fn cleanup_expired_sessions(&self, retention_days: i64) -> Result<usize> {
-        if retention_days <= 0 {
-            return Ok(0);
-        }
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(retention_days)).to_rfc3339();
-        let deleted = self.conn.execute(
-            "DELETE FROM play_sessions WHERE start_time < ?1",
-            params![cutoff],
-        )?;
-        if deleted > 0 {
-            tracing::info!("已清理 {} 条超过 {} 天的游玩明细", deleted, retention_days);
-        }
-        Ok(deleted)
     }
 }
 

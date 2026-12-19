@@ -35,6 +35,7 @@ import {
 import CoverPickerModal from "./CoverPickerModal.vue";
 import GameInfoEditModal from "./GameInfoEditModal.vue";
 import LaunchArgsModal from "./LaunchArgsModal.vue";
+import { invoke,convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Game, PlaySessionDetail } from "../lib/tauri";
@@ -65,6 +66,16 @@ const emit = defineEmits<{
 const state = computed<LaunchState | null>(
   () => props.launchState ?? (props.isActive ? "playing" : null),
 );
+const backdrop=ref("");
+watch(()=>props.game.id,async game=>{
+  backdrop.value="";
+  const paths=await invoke<Record<string,string>>("shot_paths",{keys:[],game}).catch(()=>({}));
+  if(game===props.game.id && Object.values(paths).length)backdrop.value=convertFileSrc(Object.values(paths)[0] as string);
+},{immediate:true});
+async function resetBackdrop(){
+  await invoke("set_backdrop",{game:props.game.id,key:""});
+  backdrop.value="";
+}
 const actionLabel = computed(() => {
   switch (state.value) {
     case "playing":
@@ -530,7 +541,8 @@ async function handleRemoveSavePath(index: number) {
       </template>
 
       <!-- 封面图 -->
-      <div class="cover-section">
+      <div class="cover-section" :class="{backdrop:!!backdrop}" :style="backdrop?{backgroundImage:'url('+JSON.stringify(backdrop)+')'}:{}">
+        <n-button v-if="backdrop" size="tiny" style="position:absolute;right:8px;bottom:8px" @click="resetBackdrop">清除背景</n-button>
         <img
           v-if="!showPlaceholder && coverImage"
           :src="coverImage"
@@ -583,6 +595,7 @@ async function handleRemoveSavePath(index: number) {
             </template>
             {{ actionLabel }}
           </n-button>
+          <n-button v-if="state === 'launching' || state === 'updating'" @click="emit('stop')">取消等待</n-button>
           <n-button
             :type="game.status === 'completed' ? 'success' : 'default'"
             @click="emit('setStatus', game.status === 'completed' ? 'unplayed' : 'completed')"
@@ -950,6 +963,9 @@ async function handleRemoveSavePath(index: number) {
   position: relative;
 }
 
+.cover-section.backdrop{background-size:cover;background-position:center;padding:20px}
+.backdrop .cover-img{width:29%;border-radius:6px;box-shadow:0 5px 18px #0006}
+.backdrop .cover-placeholder{visibility:hidden}
 .cover-tags {
   position: absolute;
   top: 8px;

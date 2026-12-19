@@ -408,8 +408,8 @@ export async function saveSettingsPartial(patch: AutoSavePatch): Promise<void> {
   return invoke("save_settings_partial", { patch });
 }
 
-export async function exportGameData(filePath: string): Promise<{ main_path: string; keys_path: string }> {
-  return invoke("export_game_data", { filePath });
+export async function exportGameData(filePath: string, includeKeys=false): Promise<{ main_path: string; keys_path: string | null }> {
+  return invoke("export_game_data", { filePath, includeKeys });
 }
 
 export async function renameGame(gameId: string, newName: string): Promise<Game> {

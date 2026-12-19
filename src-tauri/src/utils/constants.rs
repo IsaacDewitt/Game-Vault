@@ -278,13 +278,6 @@ pub const SESSION_MIN_DURATION_SECS: u64 = 600;
 /// 短会话距「同一游戏上一条会话结束」不超过此值时，并入上一条而非丢弃
 pub const SESSION_MERGE_WINDOW_SECS: i64 = 300;
 
-/// 明细保留期（天）：超过此天数的 play_sessions 行会被清理
-/// 统计已改由 play_stats_daily / play_stats_hourly 供数，删明细不影响历史统计
-pub const SESSION_RETENTION_DAYS: i64 = 365;
-
-/// 启动后延迟执行明细清理的秒数（避开启动高峰，避免拖慢首屏）
-pub const SESSION_CLEANUP_DELAY_SECS: u64 = 30;
-
 // ==================== 启动守卫（WebView 黑屏自愈） ====================
 
 /// 前端「报到」超时（秒）。

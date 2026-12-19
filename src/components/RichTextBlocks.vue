@@ -8,12 +8,26 @@
 import type { RichBlock } from "../lib/richText";
 import RichInlineRun from "./RichInlineRun.vue";
 
-defineProps<{ blocks: RichBlock[] }>();
+import {ref,watch} from "vue";
+import {convertFileSrc,invoke} from "@tauri-apps/api/core";
+const props=defineProps<{ blocks: RichBlock[] }>();
+const images=ref<Record<string,string>>({});
+watch(()=>props.blocks,async(blocks,_,cleanup)=>{
+  let active=true;cleanup(()=>active=false);
+  const keys=blocks.flatMap(b=>b.type==="shot"?[b.key]:[]);
+  if(!keys.length)return;
+  const paths=await invoke<Record<string,string>>("shot_paths",{keys}).catch(()=>({}));
+  if(active)images.value=paths;
+},{immediate:true});
 </script>
 
 <template>
   <template v-for="(block, bi) in blocks" :key="bi">
-    <hr v-if="block.type === 'divider'" class="rt-divider" />
+    <template v-if="block.type==='shot'">
+      <img v-if="images[block.key]" :src="convertFileSrc(images[block.key])" loading="lazy" style="display:block;width:100%;border-radius:8px;margin:8px 0" :alt="block.key"/>
+      <small v-else>截图暂不可用 · {{block.key}}</small>
+    </template>
+    <hr v-else-if="block.type === 'divider'" class="rt-divider" />
 
     <h4
       v-else-if="block.type === 'heading' && block.level === 1"

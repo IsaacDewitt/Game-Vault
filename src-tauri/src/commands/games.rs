@@ -1339,7 +1339,7 @@ struct ZipExportState {
 ///
 /// 必须用 `symlink_metadata`：`metadata` 会**跟随**链接，永远看不到链接本体。
 /// 导出时拒不跟随是必须的 —— 存档目录里一个指向别处的 junction，会把那整块盘卷进备份。
-fn is_reparse_point(path: &std::path::Path) -> bool {
+pub(super) fn is_reparse_point(path: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -1412,6 +1412,16 @@ fn derive_keys_path(file_path: &str) -> String {
     format!("{}.keys.json", stripped)
 }
 
+fn merge_settings(current: Settings, incoming: &serde_json::Value) -> Result<Settings, String> {
+    let mut merged = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    for (key, value) in incoming.as_object().ok_or("设置格式错误")? {
+        if !matches!(key.as_str(), "llm_api_key" | "steamgriddb_api_key") {
+            merged[key] = value.clone();
+        }
+    }
+    serde_json::from_value(merged).map_err(|e| e.to_string())
+}
+
 /// 导出游戏库数据为 JSON 文件。
 /// 主备份（file_path）脱敏 API Key；另存独立密钥文件（xxx.keys.json），
 /// 与主数据隔离，避免分享主备份时把密钥一并泄露出去。
@@ -1421,6 +1431,7 @@ fn derive_keys_path(file_path: &str) -> String {
 /// 这数秒里所有其它命令（含每秒的后台时长落库）全部排队；命令本身亦已移出主线程。
 #[tauri::command(async)]
 pub fn export_game_data(
+    include_keys: Option<bool>,
     db: State<'_, Arc<Mutex<Database>>>,
     file_path: String,
 ) -> Result<serde_json::Value, String> {
@@ -1438,23 +1449,12 @@ pub fn export_game_data(
     let llm_key = settings.llm_api_key.clone();
 
     // 构建导出数据结构（脱敏 API Key，避免用户分享备份时泄露密钥）
-    let sanitized_settings = serde_json::json!({
-        "theme": settings.theme,
-        "language": settings.language,
-        "accent_color": settings.accent_color,
-        "steamgriddb_api_key": "",
-        "llm_protocol": settings.llm_protocol,
-        "llm_api_key": "",
-        "llm_base_url": settings.llm_base_url,
-        "llm_model": settings.llm_model,
-        "llm_enabled": settings.llm_enabled,
-        "window_width": settings.window_width,
-        "window_height": settings.window_height,
-        "screenshot_dir": settings.screenshot_dir,
-        "screenshot_hotkey": settings.screenshot_hotkey,
-    });
+    let mut sanitized_settings = settings;
+    sanitized_settings.steamgriddb_api_key.clear();
+    sanitized_settings.llm_api_key.clear();
+    let backup_id = uuid::Uuid::new_v4().to_string();
     let export_data = serde_json::json!({
-        "version": "1.0",
+        "version": "1.1", "backup_id": backup_id,
         "exported_at": chrono::Utc::now().to_rfc3339(),
         "games": games,
         "settings": sanitized_settings,
@@ -1466,9 +1466,12 @@ pub fn export_game_data(
     write_file_atomically(&file_path, json.as_bytes())
         .map_err(|e| format!("写入主备份失败: {}", e))?;
 
+    if !include_keys.unwrap_or(false) {
+        return Ok(serde_json::json!({"main_path":file_path, "keys_path":null}));
+    }
     // 独立密钥文件（敏感信息，单独存放、单独标注）
     let keys_json = serde_json::to_string_pretty(&serde_json::json!({
-        "type": "gamevault-api-keys",
+        "type": "gamevault-api-keys", "backup_id": backup_id,
         "description": "GameVault API 密钥备份（敏感信息，请勿分享或上传到公开位置）",
         "steamgriddb_api_key": sgdb_key,
         "llm_api_key": llm_key,
@@ -1524,17 +1527,9 @@ pub fn import_game_data(
         }
     }
 
-    let settings_to_import: Option<Settings> = match import_data.get("settings") {
-        Some(settings_json) => match serde_json::from_value::<Settings>(settings_json.clone()) {
-            Ok(settings) => Some(settings),
-            Err(e) => {
-                tracing::warn!("解析设置数据失败: {}", e);
-                None
-            }
-        },
-        None => None,
-    };
-
+    if !import_data["games"].is_array() || games_to_import.len() != import_data["games"].as_array().unwrap().len() {
+        return Err("备份格式错误或游戏条目无效，已取消导入".into());
+    }
     // 密钥文件（敏感信息单独存放，若存在则一并恢复）：先读好，稍后连主数据入同一事务
     let keys_path = derive_keys_path(&file_path);
     let keys_json: Option<serde_json::Value> = std::fs::read_to_string(&keys_path)
@@ -1547,6 +1542,18 @@ pub fn import_game_data(
     // 持锁时间反而更短 —— 不会给截图关键路径里那次"主键查询(Steam 退让)"添堵。
     // 请勿改成"分批提交 + 中间放锁"，那才会引入新的卡顿面。
     let db_guard = lock_or_recover(&db);
+    let keys_json = keys_json.filter(|k| k["type"]=="gamevault-api-keys" && k["backup_id"]==import_data["backup_id"]);
+    let settings_to_import = if let Some(value) = import_data.get("settings") {
+        let current = Settings::load_from_db(&db_guard).map_err(|e|e.to_string())?;
+        let mut merged=merge_settings(current.clone(),value)?;
+        // 不把本机密钥自动配给备份中的另一个服务商。
+        if !current.llm_api_key.is_empty() && current.llm_base_url!=merged.llm_base_url
+            && !keys_json.as_ref().and_then(|k|k["llm_api_key"].as_str()).is_some_and(|k|!k.is_empty()){
+            merged.llm_base_url=current.llm_base_url;
+            merged.llm_enabled=false;
+        }
+        Some(merged)
+    } else { None };
     let (imported_games, settings_restored, keys_restored) = db_guard
         .with_transaction(|| {
             let mut imported = 0u32;
@@ -1555,7 +1562,9 @@ pub fn import_game_data(
                 // COALESCE(excluded, games) —— 导入时若本地已有该游戏，保留现有封面；
                 // 其他机器导出的封面路径不会生效（文件不存在时前端自动显示占位，
                 // 可由"刷新封面"重新获取）。
-                db_guard.upsert_game(game)?;
+                let mut game=game.clone();
+                game.cover_local=None;
+                db_guard.upsert_game(&game)?;
                 imported += 1;
             }
 
@@ -1816,7 +1825,9 @@ fn add_path_to_zip(
 
         let relative = current_path.strip_prefix(base_path)
             .unwrap_or(current_path);
-        let zip_path = if zip_prefix.is_empty() {
+        let zip_path = if relative.as_os_str().is_empty() {
+            format!("{}/payload",zip_prefix)
+        } else if zip_prefix.is_empty() {
             relative.to_string_lossy().to_string()
         } else {
             format!("{}/{}", zip_prefix, relative.to_string_lossy())
@@ -1865,7 +1876,7 @@ pub async fn export_saves_backup(
 ///
 /// 先写**同目录临时文件**，全部成功后再原子替换目标 —— 中途失败只影响临时文件，
 /// 已有的旧备份原封不动。旧实现直接 `File::create(目标)`，失败会把旧备份覆盖成半成品。
-fn export_saves_backup_sync(
+pub(super) fn export_saves_backup_sync(
     games: &[Game],
     export_path: &str,
 ) -> Result<serde_json::Value, String> {
@@ -1889,6 +1900,11 @@ fn export_saves_backup_sync(
         }
     };
 
+    if exported_count == 0 || !errors.is_empty() {
+        let _ = std::fs::remove_file(&temp_path);
+        let reason = if errors.is_empty() { "没有可导出的存档".into() } else { errors.join("\n") };
+        return Err(format!("未生成备份，原文件保持不变。{reason}"));
+    }
     // std::fs::rename 在 Windows 上是替换语义
     if let Err(e) = std::fs::rename(&temp_path, target) {
         let _ = std::fs::remove_file(&temp_path);
@@ -1946,12 +1962,25 @@ fn build_save_zip(
                 format!("{}_{}", safe_name, id_hint)
             };
 
+            if !path.is_absolute() {
+                errors.push(format!("{}: 需要绝对存档路径", game.name));
+                continue;
+            }
+            if path.is_dir() && temp_path.starts_with(&path) {
+                errors.push(format!("{}: 请将备份保存在存档目录以外", game.name));
+                continue;
+            }
+            let before = state.entries;
             match add_path_to_zip(&mut zip, &path, &path, &zip_prefix, &mut state) {
                 Ok(_) => {
+                    if before == state.entries {
+                        errors.push(format!("{} 的存档目录为空：{}", game.name, expanded));
+                        continue;
+                    }
                     manifest.push(serde_json::json!({
                         "game_id": game.id,
                         "game_name": game.name,
-                        "original_path": save_path,
+                        "original_path": save_path, "kind": if path.is_file() {"file"} else {"directory"},
                         "zip_prefix": zip_prefix,
                     }));
                     exported_count += 1;
@@ -1974,7 +2003,9 @@ fn build_save_zip(
     zip.write_all(manifest_json.as_bytes())
         .map_err(|e| format!("写入 manifest 失败: {}", e))?;
 
-    zip.finish().map_err(|e| format!("完成 ZIP 文件失败: {}", e))?;
+    let mut writer = zip.finish().map_err(|e| format!("完成 ZIP 文件失败: {}", e))?;
+    writer.flush().and_then(|_| writer.get_ref().sync_all())
+        .map_err(|e| format!("保存 ZIP 文件失败: {}", e))?;
 
     Ok((exported_count, errors))
 }
@@ -2205,7 +2236,12 @@ fn build_extract_plan(
             continue;
         }
         let normalized_target = normalize_logically(&target_path);
-        let target_display = target_path.display().to_string();
+        // 旧版单文件条目带尾斜杠，目录备份从不写空目录条目。
+        let legacy = entry.get("kind").is_none() && all_zip_names.iter().any(|n|n==&format!("{zip_prefix}/"));
+        let single = entry["kind"]=="file" || legacy;
+        let target_display = if single {
+            target_path.parent().ok_or("单文件目标缺少父目录")?
+        } else { &target_path }.display().to_string();
         if !target_dirs.contains(&target_display) {
             target_dirs.push(target_display);
         }
@@ -2240,7 +2276,8 @@ fn build_extract_plan(
                 continue;
             }
 
-            let dest = if relative.is_empty() {
+            if single && relative != (if legacy {""} else {"payload"}) {return Err("单文件备份结构错误".into());}
+            let dest = if single || relative.is_empty() {
                 target_path.clone()
             } else {
                 target_path.join(relative)
@@ -2254,7 +2291,7 @@ fn build_extract_plan(
 
             entries.push(ExtractEntry {
                 // ZIP 惯例：目录条目的名字以 '/' 结尾
-                is_dir: file_name.ends_with('/'),
+                is_dir: !single && file_name.ends_with('/'),
                 zip_name: file_name.to_string(),
                 dest,
                 zip_prefix: zip_prefix.to_string(),
@@ -2280,8 +2317,7 @@ fn backup_existing_file(dest: &std::path::Path) -> Result<Option<std::path::Path
     let Some(file_name) = dest.file_name() else {
         return Ok(None);
     };
-    let backup = dest.with_file_name(format!("{}.bak", file_name.to_string_lossy()));
-    // Windows 上 rename 是替换语义：重复恢复时旧 .bak 会被新版覆盖
+    let backup = dest.with_file_name(format!("{}.{}.bak", file_name.to_string_lossy(), uuid::Uuid::new_v4()));
     std::fs::rename(dest, &backup)
         .map_err(|e| format!("备份原文件失败 {}: {}", dest.display(), e))?;
     Ok(Some(backup))
@@ -2408,8 +2444,7 @@ fn import_saves_backup_sync(
     let mut errors = plan.errors.clone();
 
     // 建出目标根目录（换机 / 存档丢失场景下这些目录本来并不存在）。
-    // 注意 save_path 也可能指向**单个文件**：那种情况 create_dir_all 必然失败，跳过即可
-    // （文件级写入会各自兜住父目录）。
+    // 单文件条目只会将父目录加入目标目录列表。
     for dir in &plan.target_dirs {
         let path = std::path::Path::new(dir);
         if path.is_file() {
@@ -2482,9 +2517,8 @@ fn import_saves_backup_sync(
             }
             Err(e) => {
                 errors.push(format!("写入文件失败 {}: {}", entry.dest.display(), e));
-                // 写失败就把留档挪回原位，别让用户两头空
+                let _ = std::fs::remove_file(&entry.dest);
                 if let Some(b) = &backup {
-                    let _ = std::fs::remove_file(&entry.dest);
                     if let Err(re) = std::fs::rename(b, &entry.dest) {
                         errors.push(format!("回滚留档失败 {}: {}", b.display(), re));
                     }
@@ -2642,6 +2676,45 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn file_roundtrip_and_failed_overwrite(){
+        let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("progress.dat");
+        let zip=dir.join("backup.zip");
+        let zp=zip.to_str().unwrap();
+        let mut g=seeded_game();
+        g.save_paths=vec![path.display().to_string()];
+        std::fs::write(&path,b"progress").unwrap();
+        export_saves_backup_sync(&[g.clone()],zp).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(export_saves_backup_sync(&[g],zp).is_err());
+        import_saves_backup_sync(zp,"abort").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),b"progress");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn old_single_file_zip_does_not_overwrite_existing_bak(){
+        let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let dest=dir.join("save.dat");
+        std::fs::write(&dest,b"old").unwrap();
+        std::fs::write(dir.join("save.dat.bak"),b"game backup").unwrap();
+        let zip=write_test_zip_with(&[("legacy/",b"new")],&serde_json::json!([{"zip_prefix":"legacy","original_path":dest}]));
+        import_saves_backup_sync(zip.to_str().unwrap(),"abort").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(),b"new");
+        assert_eq!(std::fs::read(dir.join("save.dat.bak")).unwrap(),b"game backup");
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_file(zip).unwrap();
+    }
+    #[test]
+    fn preserves_private_settings(){
+        let current=Settings{llm_api_key:"private".into(),screenshot_gamepad_hotkey:"LB+A".into(),..Default::default()};
+        let merged=merge_settings(current,&serde_json::json!({"llm_api_key":"","theme":"light"})).unwrap();
+        assert_eq!(merged.llm_api_key,"private");
+        assert_eq!(merged.screenshot_gamepad_hotkey,"LB+A");
+        assert_eq!(merged.theme,"light");
+    }
     fn seeded_game() -> crate::models::Game {
         let mut g = crate::models::Game::new("Test Game".to_string());
         g.description = Some("一段描述".to_string());
@@ -3064,7 +3137,7 @@ mod tests {
         assert_eq!(r["restored"], 1);
         assert_eq!(std::fs::read(&local).unwrap(), b"FROM-B");
         assert_eq!(
-            std::fs::read(target.join("save.dat.bak")).unwrap(),
+            std::fs::read(std::fs::read_dir(&target).unwrap().flatten().find(|x|x.file_name().to_string_lossy().ends_with(".bak")).unwrap().path()).unwrap(),
             b"ORIGINAL-LOCAL",
             "原始本地存档必须完整躺在 .bak 里"
         );

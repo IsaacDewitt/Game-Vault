@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MigrationCenter from "../components/MigrationCenter.vue";
 import { ref, computed, onMounted, onUnmounted, watch, inject, h } from "vue";
 import {
   NCard,
@@ -326,6 +327,7 @@ async function saveSettings() {
   }
 }
 
+const includeKeys=ref(false);
 async function handleExportData() {
   exporting.value = true;
   try {
@@ -341,9 +343,9 @@ async function handleExportData() {
     });
 
     if (filePath) {
-      // 后端负责写入：主备份（脱敏密钥）+ 独立的 xxx.keys.json 密钥文件
-      await api.exportGameData(filePath);
-      message.success("数据导出成功（已同时生成独立密钥文件）");
+      await api.exportGameData(filePath,includeKeys.value);
+      message.success(includeKeys.value?"已另存明文密钥文件，请勿分享":"已导出游戏与设置，不含密钥");
+      includeKeys.value=false;
     }
   } catch (e) {
     console.error("导出数据失败:", e);
@@ -794,10 +796,18 @@ function askConflictPolicy(
   });
 }
 
-async function handleImportSaves() {
+async function refreshAfterMigration() {
+  if (screenshotDirSaveTimer) clearTimeout(screenshotDirSaveTimer);
+  await loadSettings();
+  const { useGamesStore } = await import("../stores/games");
+  const { useReviewsStore } = await import("../stores/reviews");
+  await Promise.all([useGamesStore().loadGames(), useReviewsStore().loadReviews()]);
+}
+
+async function handleImportSaves(packagePath?:string) {
   importingSaves.value = true;
   try {
-    const selected = await open({
+    const selected = packagePath ?? await open({
       multiple: false,
       title: "选择存档备份文件",
       filters: [
@@ -857,7 +867,7 @@ async function handleImportSaves() {
                       ? `\n…等共 ${preview.overwrite_count} 个`
                       : "")
                 ),
-                h("p", "被覆盖的文件会先改名为 .bak 留档，恢复选错也还有得救。"),
+                h("p", "被覆盖的文件会先改名为带唯一编号的 .bak 留档，恢复选错也还有得救。"),
               ]
             ),
           positiveText: "确认恢复",
@@ -1191,6 +1201,7 @@ async function handleImportSaves() {
     </n-card>
 
     <!-- 数据管理（保存按钮已上移至顶部吸顶栏） -->
+    <MigrationCenter @restored="refreshAfterMigration" @restore-saves="handleImportSaves" />
     <n-card title="数据管理" style="margin-top: 16px">
       <n-form label-placement="left" label-width="140">
         <n-form-item label="导出游戏数据">
@@ -1201,7 +1212,7 @@ async function handleImportSaves() {
             导出备份
           </n-button>
           <span style="margin-left: 12px; font-size: 12px; color: #888">
-            导出所有游戏信息和设置为 JSON 文件
+            <label><input type="checkbox" v-model="includeKeys"> 另存明文 API 密钥（请勿分享）</label>
           </span>
         </n-form-item>
         <n-form-item label="导入游戏数据">
@@ -1227,7 +1238,7 @@ async function handleImportSaves() {
           </span>
         </n-form-item>
         <n-form-item label="导入存档文件">
-          <n-button :loading="importingSaves" @click="handleImportSaves">
+          <n-button :loading="importingSaves" @click="handleImportSaves()">
             <template #icon>
               <n-icon :component="CloudUploadOutline" />
             </template>

@@ -51,7 +51,7 @@ export interface RichList {
   items: RichListItem[];
 }
 
-export type RichBlock = RichParagraph | RichHeading | RichQuote | RichDivider | RichList;
+export type RichBlock = {type:"shot";key:string} | RichParagraph | RichHeading | RichQuote | RichDivider | RichList;
 
 /** 行首列表标记：捕获前导缩进（定层级）与内容 */
 const LIST_ITEM_RE = /^([ \t]*)[-*+][ \t]+(.*)$/;
@@ -164,6 +164,15 @@ export function parseRichText(src: string): RichBlock[] {
       continue;
     }
 
+    const shot = /^!\[截图\]\(vault:([^)]+)\)$/.exec(raw.trim());
+    if (shot) {
+      try {
+        const key=decodeURIComponent(shot[1]);
+        flushAll();
+        blocks.push({type:"shot",key});
+        continue;
+      } catch { /* 损坏的标记回退为纯文本 */ }
+    }
     if (DIVIDER_RE.test(raw)) {
       flushAll();
       blocks.push({ type: "divider" });
@@ -223,6 +232,7 @@ export function countChars(src: string): number {
 export function previewText(src: string, maxLen = 60): string {
   if (!src) return "";
   const flat = src
+    .replace(/!\[截图\]\(vault:[^)]+\)/g,"[截图]")
     .replace(/\r\n?/g, "\n")
     // 整行分隔线：抹成空行，交给后面的空白压缩
     .replace(/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, "")

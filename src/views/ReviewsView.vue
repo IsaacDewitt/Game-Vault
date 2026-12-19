@@ -35,6 +35,8 @@ import {
   CreateOutline,
   GameControllerOutline,
 } from "@vicons/ionicons5";
+import {convertFileSrc,invoke} from "@tauri-apps/api/core";
+import type {Shot} from "../lib/memories";
 import { useDebounceFn } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useReviewsStore, displayName } from "../stores/reviews";
@@ -169,6 +171,26 @@ const REVIEW_COLLAPSE_CHARS = 260;
 /** 对象字面量要提到外面：写在模板里每次渲染都是新引用，会让 n-input 重算高度 */
 const REVIEW_AUTOSIZE = { minRows: 4, maxRows: 14 };
 
+const pickerShots=ref<Shot[]>([]);
+const showShotPicker=ref(false);
+const shotLimit=ref(40);
+let insertion=0;
+async function chooseShot(){
+  insertion=reviewInputRef.value?.textareaElRef?.selectionStart??reviewText.value.length;
+  try{
+    const shots=await invoke<Shot[]>("gallery");
+    const dir=screenshotInfo.value?.path.split(/[\\/]/).pop();
+    pickerShots.value=shots.sort((a,b)=>Number(b.folder===dir)-Number(a.folder===dir)||Date.parse(b.at)-Date.parse(a.at));
+    shotLimit.value=40;
+    showShotPicker.value=true;
+  }catch(e){message.error(String(e))}
+}
+function insertShot(s:Shot){
+  const token="\n\n![截图](vault:"+encodeURIComponent(s.key).replace(/\)/g,"%29")+")\n\n";
+  reviewText.value=reviewText.value.slice(0,insertion)+token+reviewText.value.slice(insertion);
+  showShotPicker.value=false;
+  nextTick(()=>reviewInputRef.value?.focus());
+}
 const reviewBlocks = computed(() => parseRichText(reviewText.value));
 const reviewCharCount = computed(() => countChars(reviewText.value));
 const reviewShouldCollapse = computed(() => {
@@ -1323,6 +1345,16 @@ onMounted(async () => {
                 placeholder="写下你对这款游戏的评价…（空行分段，支持 # 标题、- 列表、> 引用、--- 分隔线、**加粗**、`代码`）"
                 @keydown="onReviewKeydown"
               />
+              <n-button size="small" @click="chooseShot">插入截图</n-button>
+              <n-modal v-model:show="showShotPicker" preset="card" title="选择截图 · 当前游戏优先" style="width:min(900px,94vw)">
+                <div style="max-height:65vh;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">
+                  <n-empty v-if="!pickerShots.length" description="截图目录中还没有图片"/>
+                  <button v-for="s in pickerShots.slice(0,shotLimit)" :key="s.key" :title="s.key" style="background:none;border:0;color:inherit;cursor:pointer" @click="insertShot(s)">
+                    <img :src="convertFileSrc(s.path)" loading="lazy" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px"/> {{s.folder}}
+                  </button>
+                  <n-button v-if="pickerShots.length>shotLimit" @click="shotLimit+=40">更多截图</n-button>
+                </div>
+              </n-modal>
               <div class="review-save-row">
                 <span class="save-hint muted">{{ reviewCharCount }} 字</span>
                 <div class="review-save-status">

@@ -278,6 +278,10 @@ impl PlayTimeTracker {
     /// 口径：把 exe 路径按 `\` / `/` 切段，**逐段**与名单精确比对（不是子串），
     /// 避免 `MyRedistGame\game.exe` 这种含 `redist` 的正常目录被误伤。
     /// 只判目录段，不判文件名本身 —— 文件名仍由 `is_non_game_process` 负责。
+    fn setup_below(exe:&str,root:&str)->bool {
+        Self::is_under_setup_dir(exe.strip_prefix(root).unwrap_or(exe))
+    }
+
     fn is_under_setup_dir(exe_lower: &str) -> bool {
         let dirs = crate::utils::constants::GAME_SETUP_DIRS;
         exe_lower
@@ -349,7 +353,7 @@ impl PlayTimeTracker {
                         }
                         // 【2026-12-09 路径闸门】安装目录下的 Redistributables\ 等子目录
                         // 里只有运行库与安装器，转正时一律不算候选。
-                        if Self::is_under_setup_dir(&exe) {
+                        if Self::setup_below(&exe,&dir_lower) {
                             return None;
                         }
                         // 身份闸门：读得到路径且三条签名全不命中才算外人
@@ -718,6 +722,8 @@ impl PlayTimeTracker {
             }
         }
 
+        // 同一轮刚转正又退出或退回待命时，只向前端发送最终状态。
+        tick.activated.retain(|id| self.active_sessions.contains_key(id));
         tick
     }
 
@@ -841,7 +847,7 @@ impl PlayTimeTracker {
                             // 【2026-12-09 路径闸门】与待命转正同一份口径：
                             // Redistributables\ 下的安装器/运行库不算游戏本体。
                             if !Self::is_non_game_process(&name)
-                                && !Self::is_under_setup_dir(exe)
+                                && !Self::setup_below(exe,&install_lower)
                             {
                                 hits.push((pid.as_u32(), exe.clone(), name));
                             }
@@ -861,7 +867,7 @@ impl PlayTimeTracker {
                     if Self::is_non_game_process(&name) {
                         continue; // 崩溃上报器 / 安装器 / 更新器躺在安装目录下，但不是游戏
                     }
-                    if Self::is_under_setup_dir(&exe_lower) {
+                    if Self::setup_below(&exe_lower,&install_lower) {
                         continue; // 安装目录下的 Redistributables\ 等子目录同理
                     }
                     hits.push((pid.as_u32(), exe_lower, name));
@@ -951,7 +957,7 @@ impl PlayTimeTracker {
                     // `Redistributables\Rockstar-Games-Launcher.exe` 会被当成游戏转正，
                     // 几秒后它一退出，会话当场结算 —— 真游戏此后才现身，整段不被追踪。
                     // 落到下面的 Foreign 分支：读得到路径且被证伪，是最硬的排除证据。
-                    if !Self::is_under_setup_dir(exe) {
+                    if !Self::setup_below(exe,&dir.to_lowercase()) {
                         return ProcIdentity::Game;
                     }
                 }
@@ -1308,6 +1314,11 @@ impl PlayTimeTracker {
         now: chrono::DateTime<chrono::Utc>,
     ) {
         self.pending_sessions.remove(game_id);
+        // 完整路径已确认的本体快速退出时直接结算，不再按安装器处理。
+        let exact = self.sys.process(Pid::from(pid as usize))
+            .and_then(|p| p.exe())
+            .zip(ps.exe_path.as_deref())
+            .is_some_and(|(exe, target)| exe.to_string_lossy().to_lowercase() == target.to_lowercase());
         self.active_sessions.insert(
             game_id.to_string(),
             ActiveSession {
@@ -1320,7 +1331,7 @@ impl PlayTimeTracker {
                 hang: HangWatch::default(),
                 last_note: None,
                 from_pending: true,
-                pending_origin: Some(PendingOrigin {
+                pending_origin: (!exact).then_some(PendingOrigin {
                     platform: ps.platform.clone(),
                     platform_id: ps.platform_id.clone(),
                     armed_at: ps.armed_at,
@@ -2376,6 +2387,24 @@ mod tests {
 
     /// 【2026-12-09 回归护栏】待命转正来的会话，锚点短命（< ARM_REVERT_SECS）且
     /// 无存活可信子孙时退回待命；本地直启会话不回退；回退次数有上限。
+    #[test]
+    fn exact_platform_process_does_not_rearm(){
+        let mut tracker=PlayTimeTracker::new();
+        let pid=std::process::id();
+        tracker.sys.refresh_process(Pid::from(pid as usize));
+        let exe=tracker.sys.process(Pid::from(pid as usize)).unwrap().exe().unwrap().display().to_string();
+        tracker.arm_session("test","test.exe",Some(&exe),None);
+        let ps=tracker.pending_sessions["test"].clone();
+        tracker.promote_pending("test",&ps,pid,chrono::Utc::now());
+        assert_eq!(tracker.try_revert_to_pending("test"),None);
+    }
+
+    #[test]
+    fn setup_filter_only_below_game_root(){
+        let root=r"d:\installers\steam\game";
+        assert!(!PlayTimeTracker::setup_below(&format!(r"{root}\game.exe"),root));
+        assert!(PlayTimeTracker::setup_below(&format!(r"{root}\redist\helper.exe"),root));
+    }
     #[test]
     fn short_lived_pending_anchor_reverts_to_pending() {
         let now = chrono::Utc::now();

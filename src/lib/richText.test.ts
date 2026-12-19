@@ -309,3 +309,10 @@ describe("previewText", () => {
     expect(previewText("  \n ")).toBe("");
   });
 });
+
+it("截图标记只接受本地图库引用，普通图片链接保留原文",()=>{
+  const token="![截图](vault:"+encodeURIComponent("游戏/1.png")+")";
+  expect(parseRichText(token)).toEqual([{type:"shot",key:"游戏/1.png"}]);
+  expect(previewText(token)).toBe("[截图]");
+  expect(parseRichText("![截图](https://example.org/img.png)")[0].type).toBe("paragraph");
+});

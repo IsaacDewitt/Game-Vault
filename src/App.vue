@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, defineAsyncComponent, h, type Component, watch, provide } from "vue";
 import { darkTheme, lightTheme, NConfigProvider, NLayout, NLayoutSider, NLayoutContent, NMenu, NIcon, NMessageProvider, NDialogProvider, createDiscreteApi } from "naive-ui";
 import type { MenuOption } from "naive-ui";
-import { HomeOutline, StatsChartOutline, SettingsOutline, GameControllerOutline, EllipsisVertical, SquareOutline, CopyOutline, RemoveOutline, CloseOutline, TrophyOutline, StarOutline } from "@vicons/ionicons5";
+import { ImagesOutline, HomeOutline, StatsChartOutline, SettingsOutline, GameControllerOutline, EllipsisVertical, SquareOutline, CopyOutline, RemoveOutline, CloseOutline, TrophyOutline, StarOutline } from "@vicons/ionicons5";
 import HomeView from "./views/HomeView.vue";
 import AboutModal from "./components/AboutModal.vue";
 import AchievementToast from "./components/AchievementToast.vue";
@@ -40,6 +40,7 @@ const showAbout = ref(false);
 // 视图组件映射，配合 keep-alive 和 component :is 使用
 const viewComponents: Record<string, Component> = {
   home: HomeView,
+  memories: defineAsyncComponent(() => import("./views/MemoriesView.vue")),
   stats: StatsView,
   achievements: AchievementsView,
   reviews: ReviewsView,
@@ -142,6 +143,11 @@ const menuOptions: MenuOption[] = [
     label: "游戏手账",
     key: "reviews",
     icon: () => h(NIcon, null, { default: () => h(StarOutline) }),
+  },
+  {
+    label: "游戏回忆",
+    key: "memories",
+    icon: () => h(NIcon, null, { default: () => h(ImagesOutline) }),
   },
   {
     label: "设置",
